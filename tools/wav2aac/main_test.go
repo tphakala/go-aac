@@ -45,3 +45,24 @@ func TestReadWAVHeaderHugeChunkSize(t *testing.T) {
 		}
 	})
 }
+
+// TestReadWAVHeaderLargestFmtChunk: the largest fmt chunk WAVEFORMATEX can
+// describe is still read, with its pad byte, up to the data chunk after it.
+func TestReadWAVHeaderLargestFmtChunk(t *testing.T) {
+	var buf bytes.Buffer
+	if err := quality.WriteWAV16(&buf, 44100, [][]float64{{0}}); err != nil {
+		t.Fatal(err)
+	}
+	wav := buf.Bytes()
+	const fmtBody, dataOff = 20, 36 // offsets in WriteWAV16's 44-byte header
+	const size = 18 + 65535
+	in := slices.Concat(wav[:dataOff], make([]byte, size+1-(dataOff-fmtBody)), wav[dataOff:])
+	binary.LittleEndian.PutUint32(in[fmtBody-4:], size)
+	rate, channels, bits, dataLen, err := readWAVHeader(bytes.NewReader(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rate != 44100 || channels != 1 || bits != 16 || dataLen != 2 {
+		t.Fatalf("got %d Hz, %d ch, %d bits, %d data bytes, want 44100, 1, 16, 2", rate, channels, bits, dataLen)
+	}
+}
