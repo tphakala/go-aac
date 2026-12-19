@@ -158,8 +158,8 @@ for i, au := range units[preroll:] {
 grows with the number of units skipped, which the search for the pre-roll
 doubles. If the unit before the target is known to be good, the search can be left
 out and the pre-roll is `max(target-1, 0)`. A forward seek can then skip on from
-the current position without `Reset`, since each unit passes through the decoder
-once and in order.
+the current position without `Reset`, as long as each unit passes through the
+decoder once and in order.
 
 `aacpcm.ParseASC(asc)` reads an AudioSpecificConfig without building a decoder.
 
