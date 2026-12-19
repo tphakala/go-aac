@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -10,6 +12,7 @@ import (
 	"testing"
 
 	aac "github.com/tphakala/go-aac"
+	"github.com/tphakala/go-aac/internal/enc"
 	"github.com/tphakala/go-aac/internal/quality"
 )
 
@@ -102,24 +105,58 @@ func failingFFmpeg(t *testing.T) string {
 func TestRunExitCodeForFailedCases(t *testing.T) {
 	for _, c := range []struct {
 		name, coders string
-		want         int
+		want, failed int
 		summary      string
 	}{
-		{"only the known failure", "twoloop", exitOK, "1 failed, 1 of them expected"},
-		{"another case fails too", "nmr,twoloop", exitCases, "2 failed, 1 of them expected"},
+		{"only the known failure", "twoloop", exitOK, 1, "1 failed, 1 of them expected"},
+		{"another case fails too", "nmr,twoloop", exitCases, 2, "2 failed, 1 of them expected"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			dir := t.TempDir()
+			jsonOut := filepath.Join(dir, "report.json")
 			var log bytes.Buffer
 			got := run(t.Context(), []string{
 				"-ffmpeg", failingFFmpeg(t), "-programs", "bird-chirps", "-bitrates", "128",
 				"-coders", c.coders, "-seconds", "1",
-				"-out", filepath.Join(dir, "report.md"), "-json", filepath.Join(dir, "report.json"),
+				"-out", filepath.Join(dir, "report.md"), "-json", jsonOut,
 			}, &log)
 			if got != c.want || !strings.Contains(log.String(), c.summary) {
 				t.Fatalf("exit %d, want %d with %q in the log:\n%s", got, c.want, c.summary, log.String())
 			}
+			raw, err := os.ReadFile(jsonOut)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var counts struct{ Attempted, Failed int }
+			if err := json.Unmarshal(raw, &counts); err != nil {
+				t.Fatal(err)
+			}
+			if counts.Attempted != c.failed || counts.Failed != c.failed {
+				t.Fatalf("report counts %+v, want %d attempted and failed", counts, c.failed)
+			}
 		})
+	}
+}
+
+// TestExpectedError: a case is expected to fail only when all four key fields
+// match, so a neighbour that fails the same way is not excused.
+func TestExpectedError(t *testing.T) {
+	for _, c := range []struct {
+		program    string
+		rate, kbps int
+		coder      aac.Coder
+		want       error
+	}{
+		{"bird-chirps", 44100, 128, aac.CoderTwoLoop, enc.ErrRateControlStuck},
+		{"pink-noise", 44100, 128, aac.CoderTwoLoop, nil},
+		{"bird-chirps", 48000, 128, aac.CoderTwoLoop, nil},
+		{"bird-chirps", 44100, 96, aac.CoderTwoLoop, nil},
+		{"bird-chirps", 44100, 128, aac.CoderNMR, nil},
+	} {
+		s := caseSpec{Program: quality.Program{Name: c.program}, SampleRate: c.rate, Kbps: c.kbps, Coder: c.coder}
+		if got := s.expectedError(); !errors.Is(got, c.want) {
+			t.Errorf("%s %d Hz %d kbps %s: expectedError = %v, want %v", c.program, c.rate, c.kbps, coderName(c.coder), got, c.want)
+		}
 	}
 }
 

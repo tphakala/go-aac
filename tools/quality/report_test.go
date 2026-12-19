@@ -155,7 +155,12 @@ func TestWriteMarkdownAndJSON(t *testing.T) {
 		Attempted     int    `json:"attempted"`
 		Failed        int    `json:"failed"`
 		Failures      []struct {
-			Expected bool `json:"expected"`
+			Program    string `json:"program"`
+			SampleRate int    `json:"sample_rate"`
+			Kbps       int    `json:"kbps"`
+			Coder      string `json:"coder"`
+			Error      string `json:"error"`
+			Expected   bool   `json:"expected"`
 		} `json:"failures"`
 		Cases []struct {
 			Program string `json:"program"`
@@ -177,8 +182,8 @@ func TestWriteMarkdownAndJSON(t *testing.T) {
 	if back.Attempted != 6 || back.Failed != 1 || back.SchemaVersion != reportSchemaVersion || back.LibFDK {
 		t.Fatalf("json header: attempted=%d failed=%d schema=%d libfdk=%v", back.Attempted, back.Failed, back.SchemaVersion, back.LibFDK)
 	}
-	if len(back.Failures) != 1 || !back.Failures[0].Expected {
-		t.Fatalf("json failures: %+v, want the one expected entry", back.Failures)
+	if len(back.Failures) != 1 || caseFailure(back.Failures[0]) != rep.Failures[0] {
+		t.Fatalf("json failures: %+v, want %+v", back.Failures, rep.Failures)
 	}
 	c := back.Cases[0].GoAAC
 	if c.SNR == nil || *c.SNR != 30 || c.PreEcho != nil || c.MOS == nil || *c.MOS != 4.5 {
