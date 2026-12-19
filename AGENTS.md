@@ -15,7 +15,7 @@ Packages:
 | Package | Role |
 |---|---|
 | `aac` (root) | Low-level codec: `Encoder` (planar float32 frames in, raw access units out), ADTS header building, AudioSpecificConfig, `SIMDEnabled`, sentinel errors (`ErrInvalidAudio`, `ErrEncoderClosed`) |
-| `pcm` | The API callers use: `Config`, `Encoder` (ADTS to an `io.Writer`), `FrameEncoder` (raw access units to a callback for muxing), `Decoder`, `FrameDecoder` (`NewADTSDecoder`, `NewRawDecoder`), `EncodeInterleaved`, `DecodeInterleaved[Limit]`, `ParseASC`, `ErrDecodeLimit` |
+| `pcm` | The API callers use: `Config`, `Encoder` (ADTS to an `io.Writer`), `FrameEncoder` (raw access units to a callback for muxing), `Decoder`, `FrameDecoder` (`NewADTSDecoder`, `NewRawDecoder`), `EncodeInterleaved[Context]`, `DecodeInterleaved[Limit]`, `ParseASC`, `ErrDecodeLimit` |
 | `internal/enc` | Encoder frame pipeline: buffering, window switching, MDCT, psy, tools, rate control, bitstream |
 | `internal/coder` | Quantizer searches (NMR, twoloop, fast), codebook trellis, TNS, PNS, stereo tools |
 | `internal/psy` | Psychoacoustic model (LAME block switching, 3GPP threshold analysis, bit reservoir) |
@@ -66,7 +66,7 @@ pcm/encoder.go       Encoder (io.WriteCloser, ADTS)
 pcm/frameio.go       FrameEncoder (raw access units via callback)
 pcm/decoder.go       Decoder, Info, options, decode sentinels
 pcm/framedecoder.go  FrameDecoder (NewADTSDecoder, NewRawDecoder)
-pcm/*_oneshot.go     EncodeInterleaved, DecodeInterleaved[Limit]
+pcm/*_oneshot.go     EncodeInterleaved[Context], DecodeInterleaved[Limit]
 
 internal/            enc, coder, psy, dec, dsp, mdct, tx, fdsp, window, vlc, bits,
                      tables, fmath, simdbuild, oracletest, quality
