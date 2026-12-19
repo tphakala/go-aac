@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	aac "github.com/tphakala/go-aac"
@@ -82,6 +83,86 @@ func TestRunGridEmptyIsSetupError(t *testing.T) {
 	}
 	if len(rep.Cases) != 0 {
 		t.Fatalf("empty grid must produce no cases, got %d", len(rep.Cases))
+	}
+}
+
+// failingFFmpeg returns the test binary itself: it rejects ffmpeg's flags and
+// exits non-zero, so it is an ffmpeg that is always present and always fails.
+func failingFFmpeg(t *testing.T) string {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return exe
+}
+
+// TestRunExitCodeForFailedCases: the known failure alone leaves the exit code
+// at 0, and it does not mask another case failing in the same run.
+func TestRunExitCodeForFailedCases(t *testing.T) {
+	for _, c := range []struct {
+		name, coders string
+		want         int
+		summary      string
+	}{
+		{"only the known failure", "twoloop", exitOK, "1 failed, 1 of them expected"},
+		{"another case fails too", "nmr,twoloop", exitCases, "2 failed, 1 of them expected"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			var log bytes.Buffer
+			got := run(t.Context(), []string{
+				"-ffmpeg", failingFFmpeg(t), "-programs", "bird-chirps", "-bitrates", "128",
+				"-coders", c.coders, "-seconds", "1",
+				"-out", filepath.Join(dir, "report.md"), "-json", filepath.Join(dir, "report.json"),
+			}, &log)
+			if got != c.want || !strings.Contains(log.String(), c.summary) {
+				t.Fatalf("exit %d, want %d with %q in the log:\n%s", got, c.want, c.summary, log.String())
+			}
+		})
+	}
+}
+
+// TestRunGridKnownFailureMismatch: a case at the known failure's key counts as
+// an unexpected failure when it encodes after all, when it fails for another
+// reason, and when it is a corpus file that shares the program's name.
+func TestRunGridKnownFailureMismatch(t *testing.T) {
+	for _, c := range []struct {
+		name       string
+		channels   int
+		sampleRate int // the program's own rate, set for a corpus file
+		want       string
+	}{
+		// The failing ffmpeg would report "ffmpeg aac encode" had it been started.
+		{"encodes after all", 1, 0, errKnownFailurePassed.Error()},
+		{"fails for another reason", 3, 0, "go-aac encode: "},
+		{"corpus file of the same name", 1, 44100, "ffmpeg aac encode: "},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			silence := func(_, n int) [][]float64 {
+				out := make([][]float64, c.channels)
+				for i := range out {
+					out[i] = make([]float64, n)
+				}
+				return out
+			}
+			o := &options{
+				rates:    []int{44100},
+				bitrates: []int{128},
+				coders:   []aac.Coder{aac.CoderTwoLoop},
+				jobs:     1,
+				seconds:  1,
+				programs: []quality.Program{{Name: "bird-chirps", Channels: c.channels, SampleRate: c.sampleRate, Gen: silence}},
+			}
+			var log bytes.Buffer
+			unexpected, err := runGrid(t.Context(), tools{ffmpeg: failingFFmpeg(t)}, o, t.TempDir(), &report{}, &log)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if unexpected != 1 || !strings.Contains(log.String(), c.want) {
+				t.Fatalf("%d unexpected failures, want 1 with %q in the log:\n%s", unexpected, c.want, log.String())
+			}
+		})
 	}
 }
 

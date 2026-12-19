@@ -147,10 +147,11 @@ func TestWavProgramRateRejected(t *testing.T) {
 	}
 }
 
-// TestRunExitCodes drives run() itself, which nothing else does. Every case is a
-// setup error caught before the grid runs, so none needs an external binary: the
-// first four fail in parseFlags, and the explicit bad -ffmpeg fails at tool
-// detection regardless of any ffmpeg on PATH.
+// TestRunExitCodes drives run() itself on setup errors
+// (TestRunExitCodeForFailedCases covers runs that reach the grid). Every case is
+// caught before the grid runs, so none needs an external binary: the first four
+// fail in parseFlags, and the explicit bad -ffmpeg fails at tool detection
+// regardless of any ffmpeg on PATH.
 func TestRunExitCodes(t *testing.T) {
 	for _, c := range []struct {
 		name string

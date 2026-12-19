@@ -84,8 +84,8 @@ func Compare(ref, deg [][]float64, sampleRate int) Metrics {
 		m.SNR += SNR(ref[c], deg[c]) / nch
 		m.SegSNR += SegmentalSNR(ref[c], deg[c], SegSNRSegment) / nch
 		// compareSpectra yields band-limited SNR, LSD, and bandwidth from a
-		// single STFT pass; its results are numerically equal to SpectralMetrics
-		// plus Bandwidth called separately, to within floating-point
+		// single STFT pass; its results are numerically equal to spectralMetrics
+		// plus bandwidth called separately, to within floating-point
 		// reassociation (which the grid ran as four STFT passes per channel,
 		// transforming deg twice).
 		b, l, bw := compareSpectra(ref[c], deg[c], sampleRate)
@@ -211,7 +211,7 @@ func bandBins(sampleRate int) int {
 	return min(stftSize/2, int(BandLimitHz*stftSize/float64(sampleRate))) + 1
 }
 
-// SpectralMetrics returns the band-limited SNR (bins at or below
+// spectralMetrics returns the band-limited SNR (bins at or below
 // BandLimitHz, all frames pooled) and the mean log-spectral distance over
 // active frames (in-band reference power above the active floor), both in
 // dB. LSD is NaN when no frame is active.
@@ -219,7 +219,7 @@ func bandBins(sampleRate int) int {
 // It is the per-figure reference implementation that the fused compareSpectra
 // (used in production, via Compare) is validated against; production computes
 // these figures through compareSpectra, not through this function.
-func SpectralMetrics(ref, deg []float64, sampleRate int) (bandSNR, lsd float64) {
+func spectralMetrics(ref, deg []float64, sampleRate int) (bandSNR, lsd float64) {
 	n := min(len(ref), len(deg))
 	ref, deg = ref[:n], deg[:n]
 	nb := bandBins(sampleRate)
@@ -288,7 +288,7 @@ func SpectralMetrics(ref, deg []float64, sampleRate int) (bandSNR, lsd float64) 
 // compareSpectra computes, in a single STFT pass, the three spectral figures
 // Compare needs from one channel pair: band-limited SNR, mean log-spectral
 // distance over active frames, and the degraded signal's bandwidth. It is the
-// fused equivalent of SpectralMetrics(ref, deg) plus Bandwidth(deg): each
+// fused equivalent of spectralMetrics(ref, deg) plus bandwidth(deg): each
 // frame windows ref, deg, and their difference with the same stftWindow and
 // transforms them with the same fft in the same frame order, so every
 // accumulator sees its summands in the identical sequence and the three
@@ -297,14 +297,14 @@ func SpectralMetrics(ref, deg []float64, sampleRate int) (bandSNR, lsd float64) 
 // the fmath FMA-determinism boundary, so it carries no bit-exactness
 // requirement; see doc.go). Fusing them drops
 // the whole-signal error buffer and the per-frame reference-power slices
-// SpectralMetrics allocated, and transforms deg once rather than twice.
+// spectralMetrics allocated, and transforms deg once rather than twice.
 //
-// Like SpectralMetrics, it measures the common leading window
+// Like spectralMetrics, it measures the common leading window
 // min(len(ref), len(deg)); Compare's inputs are equal length in practice, so
-// the bandwidth here matches Bandwidth(deg) too. They differ only for a caller
+// the bandwidth here matches bandwidth(deg) too. They differ only for a caller
 // that passes unequal slices, where this measures deg's common window while a
-// bare Bandwidth(deg) would also pool deg's trailing frames.
-func compareSpectra(ref, deg []float64, sampleRate int) (bandSNR, lsd, bandwidth float64) {
+// bare bandwidth(deg) would also pool deg's trailing frames.
+func compareSpectra(ref, deg []float64, sampleRate int) (bandSNR, lsd, bw float64) {
 	n := min(len(ref), len(deg))
 	ref, deg = ref[:n], deg[:n]
 	nb := bandBins(sampleRate)
@@ -322,7 +322,7 @@ func compareSpectra(ref, deg []float64, sampleRate int) (bandSNR, lsd, bandwidth
 	degAcc := make([]float64, stftSize/2+1) // long-term deg PSD, for bandwidth
 
 	// The active-frame floor in the unnormalized power domain; see
-	// SpectralMetrics for the derivation.
+	// spectralMetrics for the derivation.
 	frameFloor := activeFloor * (3.0 * stftSize / 8) * float64(nb)
 	var sig, errE, lsdSum float64
 	var frames, active int
@@ -331,7 +331,7 @@ func compareSpectra(ref, deg []float64, sampleRate int) (bandSNR, lsd, bandwidth
 		for i := range stftSize {
 			refRe[i], refIm[i] = ref[lo+i]*w[i], 0
 			degRe[i], degIm[i] = deg[lo+i]*w[i], 0
-			// ref[lo+i]-deg[lo+i] is the same float64 SpectralMetrics formed in
+			// ref[lo+i]-deg[lo+i] is the same float64 spectralMetrics formed in
 			// its errSig buffer before windowing, so the transformed frame, and
 			// thus errP, is identical.
 			errRe[i], errIm[i] = (ref[lo+i]-deg[lo+i])*w[i], 0
@@ -353,7 +353,7 @@ func compareSpectra(ref, deg []float64, sampleRate int) (bandSNR, lsd, bandwidth
 			degAcc[k] += degP[k]
 		}
 		// Band-limited SNR: in-band reference and error power pooled over all
-		// frames, added bin by bin in the order SpectralMetrics used.
+		// frames, added bin by bin in the order spectralMetrics used.
 		for k := range nb {
 			sig += refP[k]
 			errE += errP[k]
@@ -376,8 +376,8 @@ func compareSpectra(ref, deg []float64, sampleRate int) (bandSNR, lsd, bandwidth
 	}
 
 	if frames == 0 {
-		// Shorter than one STFT frame: SpectralMetrics returns NaN for both of
-		// its figures, and Bandwidth reports 0.
+		// Shorter than one STFT frame: spectralMetrics returns NaN for both of
+		// its figures, and bandwidth reports 0.
 		return math.NaN(), math.NaN(), 0
 	}
 	bandSNR = snrFrom(sig, errE)
@@ -388,7 +388,7 @@ func compareSpectra(ref, deg []float64, sampleRate int) (bandSNR, lsd, bandwidth
 	return bandSNR, lsd, bandwidthFrom(degAcc, sampleRate)
 }
 
-// Bandwidth returns the frequency in Hz of the highest bin whose long-term
+// bandwidth returns the frequency in Hz of the highest bin whose long-term
 // average power spectrum lies within BandwidthFloorDB of the spectrum's
 // peak. It reports 0 for an all-silent or too-short signal.
 //
@@ -396,7 +396,7 @@ func compareSpectra(ref, deg []float64, sampleRate int) (bandSNR, lsd, bandwidth
 // (used in production, via Compare) is validated against; production computes
 // the degraded signal's bandwidth through compareSpectra, not through this
 // function.
-func Bandwidth(x []float64, sampleRate int) float64 {
+func bandwidth(x []float64, sampleRate int) float64 {
 	acc := make([]float64, stftSize/2+1)
 	frames := stftFrames(x, func(p []float64) {
 		for k := range acc {

@@ -206,27 +206,29 @@ func readWAVHeader(r io.Reader) (rate, channels, bits int, dataLen int64, err er
 	if string(riff[0:4]) != "RIFF" || string(riff[8:12]) != "WAVE" {
 		return 0, 0, 0, 0, fmt.Errorf("not a RIFF/WAVE file")
 	}
+	// WAVEFORMATEX counts its extension in a uint16, so no valid fmt chunk is
+	// larger than the 18-byte base plus 65535.
+	const maxFmtChunk = 18 + math.MaxUint16
 	for {
 		var ch [8]byte
 		if _, err := io.ReadFull(r, ch[:]); err != nil {
 			return 0, 0, 0, 0, fmt.Errorf("no data chunk: %w", err)
 		}
 		id := string(ch[0:4])
-		// A chunk size with the high bit set would become negative when cast to
-		// int on a 32-bit build (GOARCH=386/arm), turning the make and the
-		// ReadFull below into a panic rather than an error.
 		szU := binary.LittleEndian.Uint32(ch[4:8])
 		if szU > math.MaxInt32 {
 			return 0, 0, 0, 0, fmt.Errorf("corrupt chunk %q size %d", id, szU)
 		}
-		sz := int(szU)
+		// int64, so padding MaxInt32 cannot wrap negative on a 32-bit build
+		// (GOARCH=386/arm).
+		sz := int64(szU)
 		if id == "data" {
 			if rate == 0 || channels == 0 || bits == 0 {
 				return 0, 0, 0, 0, fmt.Errorf("data chunk precedes fmt chunk")
 			}
-			return rate, channels, bits, int64(sz), nil
+			return rate, channels, bits, sz, nil
 		}
-		padded := int64(sz + sz&1)
+		padded := sz + sz&1
 		if id != "fmt " {
 			// Discard rather than buffer: a large LIST/JUNK chunk would
 			// otherwise inflate the peak RSS this tool exists to report.
@@ -234,6 +236,9 @@ func readWAVHeader(r io.Reader) (rate, channels, bits int, dataLen int64, err er
 				return 0, 0, 0, 0, err
 			}
 			continue
+		}
+		if sz > maxFmtChunk {
+			return 0, 0, 0, 0, fmt.Errorf("corrupt fmt chunk size %d", sz)
 		}
 		body := make([]byte, padded)
 		if _, err := io.ReadFull(r, body); err != nil {

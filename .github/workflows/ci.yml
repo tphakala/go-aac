@@ -407,10 +407,10 @@ jobs:
       # Render the human-facing go-aac-versus-ffmpeg quality report against the
       # pinned oracle and upload it. This is the external-reference view issue
       # #109 asks for; the committed baseline gate in the test job is what fails
-      # CI on a regression, so this step fails the job only on a setup error or a
-      # failed case (exit 1 or 2), never on a quality number. 128 kbps is left
-      # out of the grid because bird-chirps under the twoloop coder cannot
-      # converge the rate loop at exactly that budget and errors by design.
+      # CI on a regression, so this step fails the job only on a setup error or an
+      # unexpected case failure (exit 2 or 1), never on a quality number. 128 kbps
+      # is not in the grid; its one case that cannot converge (bird-chirps under
+      # the twoloop coder) is a known failure and would not fail the step.
       - name: Render the quality report against the pinned ffmpeg
         run: |
           set -euo pipefail

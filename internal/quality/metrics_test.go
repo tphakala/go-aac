@@ -89,17 +89,17 @@ func TestSpectralMetricsGain(t *testing.T) {
 	for i := range ref {
 		deg[i] = 2 * ref[i]
 	}
-	bandSNR, lsd := SpectralMetrics(ref, deg, 48000)
+	bandSNR, lsd := spectralMetrics(ref, deg, 48000)
 	if math.Abs(bandSNR) > 0.05 {
 		t.Fatalf("BandSNR = %v, want 0", bandSNR)
 	}
 	if want := 20 * math.Log10(2); math.Abs(lsd-want) > 0.05 {
 		t.Fatalf("LSD = %v, want %v", lsd, want)
 	}
-	if b, l := SpectralMetrics(ref, ref, 48000); b != SNRCap || l != 0 {
+	if b, l := spectralMetrics(ref, ref, 48000); b != SNRCap || l != 0 {
 		t.Fatalf("identical: BandSNR=%v LSD=%v, want cap and 0", b, l)
 	}
-	if _, l := SpectralMetrics(make([]float64, n), make([]float64, n), 48000); !math.IsNaN(l) {
+	if _, l := spectralMetrics(make([]float64, n), make([]float64, n), 48000); !math.IsNaN(l) {
 		t.Fatalf("silent LSD = %v, want NaN", l)
 	}
 }
@@ -114,7 +114,7 @@ func TestBandSNRIgnoresHighBand(t *testing.T) {
 	if full := SNR(ref, deg); full > 30 {
 		t.Fatalf("full-band SNR = %v, expected the 20 kHz error to register", full)
 	}
-	bandSNR, _ := SpectralMetrics(ref, deg, 48000)
+	bandSNR, _ := spectralMetrics(ref, deg, 48000)
 	if bandSNR < 60 {
 		t.Fatalf("BandSNR = %v, want the 20 kHz error excluded (>= 60 dB)", bandSNR)
 	}
@@ -133,15 +133,15 @@ func TestBandwidthTonesTo8k(t *testing.T) {
 			x = addSignals(x, tone)
 		}
 	}
-	bw := Bandwidth(x, 48000)
+	bw := bandwidth(x, 48000)
 	if bw < 7800 || bw > 8300 {
-		t.Fatalf("Bandwidth = %v Hz, want about 8000", bw)
+		t.Fatalf("bandwidth = %v Hz, want about 8000", bw)
 	}
-	if bw := Bandwidth(make([]float64, n), 48000); bw != 0 {
-		t.Fatalf("silent Bandwidth = %v, want 0", bw)
+	if bw := bandwidth(make([]float64, n), 48000); bw != 0 {
+		t.Fatalf("silent bandwidth = %v, want 0", bw)
 	}
-	if bw := Bandwidth(make([]float64, 100), 48000); bw != 0 {
-		t.Fatalf("too-short Bandwidth = %v, want 0", bw)
+	if bw := bandwidth(make([]float64, 100), 48000); bw != 0 {
+		t.Fatalf("too-short bandwidth = %v, want 0", bw)
 	}
 }
 
@@ -257,7 +257,7 @@ func TestComparePreEchoMixedChannels(t *testing.T) {
 
 // nearlyEqual reports whether a and b agree to within floating-point
 // reassociation, treating any two NaNs as equal. The fused compareSpectra and
-// the reference SpectralMetrics+Bandwidth sum the same summands in the same
+// the reference spectralMetrics+bandwidth sum the same summands in the same
 // order, so they match to well under a ULP in a single build mode; but this
 // package uses raw libm and is exempt from the fmath FMA-determinism boundary
 // (see doc.go), so FMA contraction differs between build modes and the two can
@@ -273,12 +273,12 @@ func nearlyEqual(a, b float64) bool {
 
 // TestCompareSpectraMatchesReference proves the fused single-pass
 // compareSpectra computes the same band-limited SNR, LSD, and bandwidth as
-// SpectralMetrics plus Bandwidth called separately, to within floating-point
+// spectralMetrics plus bandwidth called separately, to within floating-point
 // reassociation (a real fusion bug diverges by far more than a ULP). The
 // silent-ref case is the decisive one: its reference is silent so every frame
 // is LSD-inactive, while its degraded signal is a loud high-frequency tone;
 // accumulating the bandwidth PSD past the active-frame gate would collapse the
-// bandwidth to 0 while the reference Bandwidth reports the tone.
+// bandwidth to 0 while the reference bandwidth reports the tone.
 func TestCompareSpectraMatchesReference(t *testing.T) {
 	const n = 6*stftHop + stftSize // several full STFT frames
 
@@ -316,20 +316,20 @@ func TestCompareSpectraMatchesReference(t *testing.T) {
 	}
 
 	for _, c := range cases {
-		wantBand, wantLSD := SpectralMetrics(c.ref, c.deg, c.sampleRate)
+		wantBand, wantLSD := spectralMetrics(c.ref, c.deg, c.sampleRate)
 		// compareSpectra measures the common leading window, so its bandwidth
-		// oracle is Bandwidth over the same truncated deg, not the full slice.
+		// oracle is bandwidth over the same truncated deg, not the full slice.
 		nn := min(len(c.ref), len(c.deg))
-		wantBW := Bandwidth(c.deg[:nn], c.sampleRate)
+		wantBW := bandwidth(c.deg[:nn], c.sampleRate)
 		gotBand, gotLSD, gotBW := compareSpectra(c.ref, c.deg, c.sampleRate)
 		if !nearlyEqual(gotBand, wantBand) {
-			t.Errorf("%s: bandSNR = %v, want %v (SpectralMetrics)", c.name, gotBand, wantBand)
+			t.Errorf("%s: bandSNR = %v, want %v (spectralMetrics)", c.name, gotBand, wantBand)
 		}
 		if !nearlyEqual(gotLSD, wantLSD) {
-			t.Errorf("%s: LSD = %v, want %v (SpectralMetrics)", c.name, gotLSD, wantLSD)
+			t.Errorf("%s: LSD = %v, want %v (spectralMetrics)", c.name, gotLSD, wantLSD)
 		}
 		if !nearlyEqual(gotBW, wantBW) {
-			t.Errorf("%s: bandwidth = %v, want %v (Bandwidth)", c.name, gotBW, wantBW)
+			t.Errorf("%s: bandwidth = %v, want %v (bandwidth)", c.name, gotBW, wantBW)
 		}
 	}
 }
