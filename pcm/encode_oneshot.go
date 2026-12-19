@@ -39,8 +39,9 @@ func EncodeInterleaved(w io.Writer, cfg Config, pcm []byte) error {
 
 // EncodeInterleavedContext is EncodeInterleaved with cancellation. It checks
 // ctx before each input frame (aac.FrameSize samples per channel) and once
-// more before the stream is closed. Close still encodes up to two frames
-// after that last check: the zero-padded final frame and the encoder delay.
+// more before the stream is closed. Close still encodes up to three frames
+// after that last check: the zero-padded final frame and two that drain the
+// encoder.
 //
 // On cancellation it returns an error wrapping ctx.Err(), so errors.Is
 // matches context.Canceled or context.DeadlineExceeded. The stream is written

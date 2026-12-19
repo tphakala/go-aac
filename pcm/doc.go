@@ -42,9 +42,9 @@
 //	err := aacpcm.EncodeInterleaved(w, cfg, pcmBytes)
 //
 // EncodeInterleavedContext is the same with cancellation: it checks the context
-// once per input frame and returns an error wrapping ctx.Err(). Frames already
-// encoded stay on the sink, so the caller discards the output of a canceled
-// call.
+// before each input frame and before closing the stream, and returns an error
+// wrapping ctx.Err(). Frames already encoded stay on the sink, so the caller
+// discards the output of a canceled call.
 //
 // # Muxing into MP4
 //
