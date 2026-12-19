@@ -55,13 +55,26 @@ func FuzzParseASC(f *testing.F) {
 }
 
 // FuzzDecodeFrame asserts the ADTS frame decoder converts every malformed
-// input into an error instead of panicking or reading out of bounds.
+// input into an error instead of panicking or reading out of bounds, and that
+// SkipFrame accepts the same units as a full decode and leaves the PNS
+// generator in the same state. A second round on the same unit exercises the
+// configured and mid-stream paths.
 func FuzzDecodeFrame(f *testing.F) {
 	f.Add([]byte{0xff, 0xf1, 0x4c, 0x80, 0x0d, 0x3f, 0xfc, 0x01, 0x18, 0x20, 0x07})
+	// Mono 48 kHz, eight short windows in groups of 3, 2 and 3, three PNS bands
+	// in each group: the generator advances once per window of a group.
+	f.Add([]byte{0xff, 0xf1, 0x4c, 0x40, 0x02, 0x3f, 0xfc, 0x01, 0x2c, 0x87, 0xaf, 0x5e, 0xbd, 0x70, 0x00, 0x01, 0xc0})
 	f.Fuzz(func(t *testing.T, data []byte) {
-		d := NewADTS()
-		_ = d.DecodeFrame(data)
-		// A second frame exercises the configured/mid-stream paths.
-		_ = d.DecodeFrame(data)
+		full, skip := NewADTS(), NewADTS()
+		for range 2 {
+			_, _, err := full.AppendS16(nil, data)
+			skipErr := skip.SkipFrame(data)
+			if (err == nil) != (skipErr == nil) {
+				t.Fatalf("SkipFrame returned %v, AppendS16 %v", skipErr, err)
+			}
+			if skip.randomState != full.randomState {
+				t.Fatalf("PNS state %#x after SkipFrame, %#x after a full decode", skip.randomState, full.randomState)
+			}
+		}
 	})
 }

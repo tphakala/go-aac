@@ -75,12 +75,25 @@ var corruptKinds = []corruptKind{
 	}},
 }
 
+// unitFeeder hands one access unit to a decoder through one of its two entry
+// points, dropping any audio.
+type unitFeeder func(d *FrameDecoder, au []byte) error
+
+var unitFeeders = []struct {
+	name string
+	feed unitFeeder
+}{
+	{"decode", func(d *FrameDecoder, au []byte) error { _, _, err := d.DecodeFrame(nil, au); return err }},
+	{"skip", (*FrameDecoder).SkipFrame},
+}
+
 // runRecovery feeds f0, then for each later frame `repeat` corrupt units
 // followed by the frame itself, through the decoder under test. A reference
 // decoder sees exactly the units the decoder under test accepted, so every
 // valid frame must decode byte-identically to it: a failed unit may leave no
-// trace. It returns how many corrupt units errored.
-func runRecovery(t *testing.T, mk func() *FrameDecoder, frames [][]byte, hdr int, kind corruptKind, repeat int) int {
+// trace. feed passes the corrupt units to both decoders. It returns how many
+// corrupt units errored.
+func runRecovery(t *testing.T, mk func() *FrameDecoder, frames [][]byte, hdr int, kind corruptKind, repeat int, feed unitFeeder) int {
 	t.Helper()
 	d, ref := mk(), mk()
 	var got, want []byte
@@ -89,8 +102,7 @@ func runRecovery(t *testing.T, mk func() *FrameDecoder, frames [][]byte, hdr int
 		if k > 0 {
 			bad := kind.build(t, f, hdr)
 			for range repeat {
-				_, _, err := d.DecodeFrame(nil, bad)
-				if err != nil {
+				if err := feed(d, bad); err != nil {
 					errored++
 					continue
 				}
@@ -98,7 +110,7 @@ func runRecovery(t *testing.T, mk func() *FrameDecoder, frames [][]byte, hdr int
 					t.Fatalf("frame %d: %s unit decoded without error; the error path was not exercised", k, kind.name)
 				}
 				// The unit parsed, so decoder state legitimately advanced.
-				if _, _, err := ref.DecodeFrame(nil, bad); err != nil {
+				if err := feed(ref, bad); err != nil {
 					t.Fatalf("frame %d: reference rejected a unit the decoder accepted: %v", k, err)
 				}
 			}
@@ -125,9 +137,22 @@ type recoveryStream struct {
 	mk     func() *FrameDecoder
 }
 
+// rawDecoders returns a constructor of raw decoders for asc.
+func rawDecoders(t *testing.T, asc []byte) func() *FrameDecoder {
+	t.Helper()
+	return func() *FrameDecoder {
+		t.Helper()
+		d, err := NewRawDecoder(asc)
+		if err != nil {
+			t.Fatalf("NewRawDecoder(%x): %v", asc, err)
+		}
+		return d
+	}
+}
+
 func recoveryStreams(t *testing.T) []recoveryStream {
 	t.Helper()
-	var out []recoveryStream
+	out := make([]recoveryStream, 0, 6) // two encoder configs as ADTS and raw, two corpus streams
 	for _, tc := range []struct {
 		name string
 		cfg  Config
@@ -151,13 +176,7 @@ func recoveryStreams(t *testing.T) []recoveryStream {
 		out = append(out, recoveryStream{
 			name:   "raw_" + tc.name,
 			frames: aus,
-			mk: func() *FrameDecoder {
-				d, err := NewRawDecoder(asc)
-				if err != nil {
-					t.Fatalf("NewRawDecoder: %v", err)
-				}
-				return d
-			},
+			mk:     rawDecoders(t, asc),
 		})
 	}
 	// Corpus streams with real long/short window transitions and PNS.
@@ -177,7 +196,8 @@ func recoveryStreams(t *testing.T) []recoveryStream {
 // failed units the next valid unit decodes byte-identically to a decoder that
 // never saw them. decodeICSInfo shifts the window history in place while it
 // parses, so without a rollback a unit that fails after its window_shape bit
-// would change how the following frame overlaps.
+// would change how the following frame overlaps. The corrupt units go through
+// DecodeFrame and SkipFrame in turn, since both make the same promise.
 func TestFrameDecoderErrorRecoveryByteExact(t *testing.T) {
 	for _, s := range recoveryStreams(t) {
 		if len(s.frames) < 3 {
@@ -185,12 +205,14 @@ func TestFrameDecoderErrorRecoveryByteExact(t *testing.T) {
 		}
 		for _, kind := range corruptKinds {
 			for _, repeat := range []int{1, 2} {
-				t.Run(s.name+"/"+kind.name+"/x"+string(rune('0'+repeat)), func(t *testing.T) {
-					n := runRecovery(t, s.mk, s.frames, s.hdr, kind, repeat)
-					if n == 0 {
-						t.Fatal("no corrupt unit produced an error; the error path was not exercised")
-					}
-				})
+				for _, f := range unitFeeders {
+					t.Run(s.name+"/"+kind.name+"/x"+string(rune('0'+repeat))+"/"+f.name, func(t *testing.T) {
+						n := runRecovery(t, s.mk, s.frames, s.hdr, kind, repeat, f.feed)
+						if n == 0 {
+							t.Fatal("no corrupt unit produced an error; the error path was not exercised")
+						}
+					})
+				}
 			}
 		}
 	}
@@ -271,7 +293,8 @@ func TestFrameDecoderResetAfterError(t *testing.T) {
 
 // TestFrameDecoderADTSSteadyStateAllocs is the allocation gate for the ADTS
 // FrameDecoder path, mirroring the raw gate: a warmed decoder cycling through a
-// stream's frames (window transitions included) must not allocate.
+// stream's frames (window transitions included) must not allocate, whether it
+// decodes them or skips them.
 func TestFrameDecoderADTSSteadyStateAllocs(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -303,6 +326,14 @@ func TestFrameDecoderADTSSteadyStateAllocs(t *testing.T) {
 			t.Logf("%.2f allocs/DecodeFrame", allocs)
 			if allocs > 0 {
 				t.Errorf("steady-state ADTS DecodeFrame allocates %.2f/op, want 0", allocs)
+			}
+			if allocs := testing.AllocsPerRun(50, func() {
+				if err := d.SkipFrame(frames[i%len(frames)]); err != nil {
+					t.Fatal(err)
+				}
+				i++
+			}); allocs > 0 {
+				t.Errorf("steady-state ADTS SkipFrame allocates %.2f/op, want 0", allocs)
 			}
 		})
 	}

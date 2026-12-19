@@ -33,6 +33,31 @@ func (d *Decoder) AppendS16(dst, pkt []byte) (out []byte, samples int, err error
 	return d.appendElemsS16(dst), frameSamples, nil
 }
 
+// SkipFrame parses one access unit and advances the cross-frame state past it
+// without reconstructing its audio. The window history and the PNS generator end
+// up as AppendS16 would leave them. The overlap buffers of the unit's elements
+// are cleared, as the C decoder's flush does on a seek (libavcodec/aac/aacdec.c
+// @ d09d5afc3a), because the overlap they hold belongs to an earlier unit.
+//
+// On error the state is as AppendS16 leaves it on error. A unit that parses but
+// lists no channel element changes nothing: the loop walks Elems rather than
+// the che grid so that such a unit keeps the overlap.
+func (d *Decoder) SkipFrame(pkt []byte) error {
+	if err := d.DecodeFrame(pkt); err != nil {
+		return err
+	}
+	for i := range d.Elems {
+		e := &d.Elems[i]
+		d.skipNoise(&e.CPE.Ch[0])
+		clear(e.CPE.Ch[0].Saved[:512])
+		if e.Type == TypeCPE {
+			d.skipNoise(&e.CPE.Ch[1])
+			clear(e.CPE.Ch[1].Saved[:512])
+		}
+	}
+	return nil
+}
+
 // Channels reports the decoded channel count (1 or 2 for AAC-LC mono/stereo).
 // It is valid once the decoder is configured (always for NewRaw; after the
 // first DecodeFrame for NewADTS) and returns 0 before that.

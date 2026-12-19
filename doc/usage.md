@@ -117,6 +117,37 @@ clean session). A corrupt unit that decodes without an error is returned as audi
 and does advance the state, as the codec requires. An ADTS `au` must hold exactly one
 frame; the length field is not checked against the buffer. A `FrameDecoder` is
 not safe for concurrent use, but separate instances are independent.
+
+To seek, use `SkipFrame` for the units before the target. The noise generator
+behind perceptual noise substitution runs on from unit to unit, so jumping over
+units changes the noise in the rest of the stream, while skipping them keeps the
+output byte-identical to a linear decode. Decode at least one unit before the
+target and discard its PCM (the pre-roll), because the first unit decoded after a
+skip has no overlap from the unit before it and is not exact.
+
+```go
+if err := fd.Reset(); err != nil {
+    return err
+}
+preroll := max(target-1, 0)
+for _, au := range units[:preroll] {
+    _ = fd.SkipFrame(au) // a failed unit changes no state, so go on
+}
+for i, au := range units[preroll:] {
+    pcm, _, err = fd.DecodeFrame(pcm[:0], au)
+    if err != nil {
+        continue
+    }
+    if preroll+i >= target {
+        play(pcm)
+    }
+}
+```
+
+`SkipFrame` parses the unit but does not reconstruct it, and the cost of a seek
+grows with the number of units skipped. A forward seek can skip on from the
+current position without `Reset`.
+
 `aacpcm.ParseASC(asc)` reads an AudioSpecificConfig without building a decoder.
 
 ## aac: the low-level codec
