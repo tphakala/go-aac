@@ -7,10 +7,12 @@ on:
     branches: [main]
 
 env:
+  # check-latest on every setup-go step resolves this to the newest 1.26 patch
+  # instead of the one the runner image has cached.
   GO_VERSION: '1.26'
-  # Pinned to match the local toolchain (golangci-lint 2.15.0) so the git
-  # hooks, `task lint`, and CI all run the identical linter version.
-  GOLANGCI_LINT_VERSION: 'v2.15.0'
+  # The git hooks and `task lint` run the locally installed golangci-lint; keep
+  # it at this version so they report the same findings as CI.
+  GOLANGCI_LINT_VERSION: 'v2.16.0'
   # The differential and PSNR gates are only meaningful against FFmpeg built
   # from this exact commit. A distro ffmpeg predates the NMR coder this port
   # targets and is not a valid oracle. Keep in sync with PROVENANCE.md.
@@ -67,6 +69,7 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
+          check-latest: true
 
       - name: Download dependencies
         run: go mod download
@@ -150,6 +153,7 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
+          check-latest: true
       - name: Run golangci-lint
         uses: golangci/golangci-lint-action@v9
         with:
@@ -170,6 +174,7 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
+          check-latest: true
       - name: Run go vet
         env:
           GOARCH: ${{ matrix.goarch }}
@@ -201,6 +206,7 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
+          check-latest: true
       - name: Build
         env:
           GOOS: ${{ matrix.goos }}
@@ -225,6 +231,7 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
+          check-latest: true
       # A short bounded run of each decode-path fuzz target on every build.
       # Any crash a run finds is committed under testdata/fuzz as a regression
       # seed, so the corpus grows monotonically. These are smoke runs, not a
@@ -285,6 +292,7 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
+          check-latest: true
 
       # The cache key has to cover the whole recipe, not just the source
       # commit, because the compiler flags are part of what the oracle is (see
