@@ -43,6 +43,13 @@ const maxFrameBits = 6144
 // @ d09d5afc3a).
 var ErrInvalidAudio = errors.New("enc: input contains (near) NaN/Inf")
 
+// ErrRateControlStuck reports that the ABR rate loop can make no further
+// progress: lambda is pinned at a clamp while the frame stays at the buffer
+// ceiling, where the C spins forever (aacenc.c:1309-1350 @ d09d5afc3a).
+// The root package does not map it; tools/quality matches it to recognize its
+// known failure.
+var ErrRateControlStuck = errors.New("enc: rate control cannot converge")
+
 // CoderKind selects the quantizer search strategy. Mirrors enum AACCoder
 // (libavcodec/aacenc.h @ d09d5afc3a); the zero value is NMR, upstream's
 // default.
@@ -919,9 +926,9 @@ func (e *Encoder) encodeFrameRateLoop(chans int) {
 			// its<5 ends the loop. Guarding on the pin alone rejects ordinary 128 kbps
 			// encodes: the C differential gate caught exactly that.
 			if e.lambda == prevLambda && frameBits >= maxFrameBits*chans-3 {
-				e.fail(fmt.Errorf("enc: rate control cannot converge at %d bps, %d Hz: "+
+				e.fail(fmt.Errorf("%w at %d bps, %d Hz: "+
 					"lambda is pinned at %g and the frame stays at %d bits, at the %d-bit ceiling",
-					e.cfg.Bitrate, e.cfg.SampleRate, e.lambda, frameBits, maxFrameBits*chans-3))
+					ErrRateControlStuck, e.cfg.Bitrate, e.cfg.SampleRate, e.lambda, frameBits, maxFrameBits*chans-3))
 				return
 			}
 			its++

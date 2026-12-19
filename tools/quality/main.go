@@ -22,8 +22,9 @@ import (
 	"github.com/tphakala/go-aac/internal/quality"
 )
 
-// Exit codes: success is 0, a run where some case failed is 1, setup errors
-// (flags, missing ffmpeg) are 2, and an interrupted run (Ctrl-C) is 3.
+// Exit codes: success is 0, a run where some case failed unexpectedly (see
+// knownFailures) is 1, setup errors (flags, missing ffmpeg) are 2, and an
+// interrupted run (Ctrl-C) is 3.
 const (
 	exitOK          = 0
 	exitCases       = 1
@@ -201,7 +202,7 @@ func run(ctx context.Context, args []string, errw io.Writer) int {
 		rep.Tools = append(rep.Tools, "peaq-odg")
 	}
 
-	failed, err := runGrid(ctx, tl, o, workDir, rep, errw)
+	unexpected, err := runGrid(ctx, tl, o, workDir, rep, errw)
 	if err != nil {
 		return fail(errw, err)
 	}
@@ -212,16 +213,16 @@ func run(ctx context.Context, args []string, errw io.Writer) int {
 		logf(errw, "quality: interrupted, leaving any previous report in place\n")
 		return exitInterrupted
 	}
-	rep.Failed = failed
-	rep.Attempted = len(rep.Cases) + failed
+	rep.Failed = len(rep.Failures)
+	rep.Attempted = len(rep.Cases) + rep.Failed
 	if err := writeFile(o.out, func(f *os.File) error { return writeMarkdown(f, rep) }); err != nil {
 		return fail(errw, err)
 	}
 	if err := writeFile(o.jsonOut, func(f *os.File) error { return writeJSON(f, rep) }); err != nil {
 		return fail(errw, err)
 	}
-	logf(errw, "wrote %s and %s (%d cases, %d failed)\n", o.out, o.jsonOut, len(rep.Cases), failed)
-	if failed > 0 {
+	logf(errw, "wrote %s and %s (%d cases, %d failed, %d of them expected)\n", o.out, o.jsonOut, len(rep.Cases), rep.Failed, rep.expectedFailures())
+	if unexpected > 0 {
 		return exitCases
 	}
 	return exitOK
@@ -311,11 +312,12 @@ func genRef(p quality.Program, sampleRate, seconds int) [][]float64 {
 }
 
 // runGrid runs every case concurrently (up to o.jobs at a time), appending
-// results to rep in deterministic grid order and returning how many cases
-// failed. Only setup-class errors (a work directory that cannot be created)
-// are returned; a per-case failure is counted, not fatal. A cancelled context
-// (Ctrl-C) stops dispatch and returns what completed so far; run() then
-// discards that partial result and exits with exitInterrupted.
+// results and failures to rep in deterministic grid order and returning how
+// many cases failed unexpectedly. Only setup-class errors (a work directory
+// that cannot be created) are returned; a per-case failure is counted, not
+// fatal. A cancelled context (Ctrl-C) stops dispatch and returns what completed
+// so far; run() then discards that partial result and exits with
+// exitInterrupted.
 func runGrid(ctx context.Context, tl tools, o *options, workDir string, rep *report, errw io.Writer) (int, error) {
 	jobs := buildJobs(ctx, o, errw)
 	total := len(jobs)
@@ -331,8 +333,8 @@ func runGrid(ctx context.Context, tl tools, o *options, workDir string, rep *rep
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	results := make([]*caseResult, total) // nil = not completed
-	failedFlags := make([]bool, total)    // true = ran and failed
+	results := make([]*caseResult, total)   // nil = not completed
+	failures := make([]*caseFailure, total) // nil = did not fail
 	var (
 		wg        sync.WaitGroup
 		setupOnce sync.Once
@@ -377,8 +379,16 @@ dispatch:
 			start := time.Now()
 			res, err := runCase(ctx, tl, dir, j.spec, j.ref, o.crosscheck, logw)
 			if err != nil {
-				failedFlags[ji] = true
-				logf(logw, "[%d/%d] %s %d Hz %d kbps %s: FAILED: %v\n", j.idx, total, j.spec.Program.Name, j.spec.SampleRate, j.spec.Kbps, coderName(j.spec.Coder), err)
+				f := &caseFailure{
+					Program: j.spec.Program.Name, SampleRate: j.spec.SampleRate, Kbps: j.spec.Kbps, Coder: coderName(j.spec.Coder),
+					Error: err.Error(), Expected: errors.Is(err, j.spec.expectedError()),
+				}
+				failures[ji] = f
+				label := "FAILED"
+				if f.Expected {
+					label = "FAILED (expected)"
+				}
+				logf(logw, "[%d/%d] %s %d Hz %d kbps %s: %s: %v\n", j.idx, total, f.Program, f.SampleRate, f.Kbps, f.Coder, label, err)
 				return // leave the dir in place for inspection
 			}
 			results[ji] = &res
@@ -398,16 +408,15 @@ dispatch:
 	}
 	// Append in index order: the report stays byte-stable regardless of the
 	// order workers happened to finish in.
-	failed := 0
 	for ji := range jobs {
 		switch {
 		case results[ji] != nil:
 			rep.Cases = append(rep.Cases, *results[ji])
-		case failedFlags[ji]:
-			failed++
+		case failures[ji] != nil:
+			rep.Failures = append(rep.Failures, *failures[ji])
 		}
 	}
-	return failed, nil
+	return len(rep.Failures) - rep.expectedFailures(), nil
 }
 
 // logf writes a progress or diagnostic line; a failed write to the log sink is

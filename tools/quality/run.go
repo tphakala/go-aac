@@ -23,6 +23,7 @@ import (
 	"time"
 
 	aac "github.com/tphakala/go-aac"
+	"github.com/tphakala/go-aac/internal/enc"
 	"github.com/tphakala/go-aac/internal/quality"
 	"github.com/tphakala/go-aac/pcm"
 )
@@ -62,6 +63,42 @@ type caseSpec struct {
 	Kbps       int
 	Coder      aac.Coder
 	Seconds    int
+}
+
+// knownFailure names one synthetic-corpus case whose go-aac encode fails by
+// design, and the error it must fail with.
+type knownFailure struct {
+	program    string
+	sampleRate int
+	kbps       int
+	coder      aac.Coder
+	reason     error // errors.Is target
+}
+
+// knownFailures lists the cases that are reported and counted but do not fail
+// the run. An entry that starts to encode fails the run instead
+// (errKnownFailurePassed), so it cannot go stale. Remove it then, but first
+// check that ffmpeg finishes on that input: its own rate loop has no exit
+// (aacenc.c:1309-1350 @ d09d5afc3a), and the case would otherwise cost
+// cmdTimeout.
+var knownFailures = []knownFailure{
+	{"bird-chirps", 44100, 128, aac.CoderTwoLoop, enc.ErrRateControlStuck},
+}
+
+// errKnownFailurePassed fails a knownFailures case that go-aac encoded.
+var errKnownFailurePassed = errors.New("go-aac encoded a case listed in knownFailures: the entry is stale")
+
+// expectedError returns the error the case must fail with, or nil.
+func (s *caseSpec) expectedError() error {
+	if s.Program.SampleRate != 0 {
+		return nil // a corpus file, which may share a synthetic program's name
+	}
+	for _, k := range knownFailures {
+		if k.program == s.Program.Name && k.sampleRate == s.SampleRate && k.kbps == s.Kbps && k.coder == s.Coder {
+			return k.reason
+		}
+	}
+	return nil
 }
 
 // encoderResult is one encoder's score on one case. MOS and ODG are NaN when
@@ -115,6 +152,10 @@ func runCase(ctx context.Context, tl tools, dir string, spec caseSpec, ref [][]f
 	goStream, err := encodeGoAAC(ref, spec.SampleRate, spec.Kbps, spec.Coder)
 	if err != nil {
 		return caseResult{}, fmt.Errorf("go-aac encode: %w", err)
+	}
+	if spec.expectedError() != nil {
+		// Before ffmpeg, which may never finish on this input.
+		return caseResult{}, errKnownFailurePassed
 	}
 	if err := os.WriteFile(filepath.Join(dir, "goaac.aac"), goStream, 0o644); err != nil {
 		return caseResult{}, err

@@ -87,14 +87,20 @@ One case in the full report is expected to fail. Encoding the synthetic
 rate control stop moving: lambda pins at its floor while the frame stays at the
 buffer ceiling, so every further pass quantizes identically. FFmpeg's C encoder
 has the same loop with no exit and spins forever on that input (the pinned build
-ignores SIGTERM while it does), which is why a reference run on it needs a hard
-kill. go-aac detects the condition and returns an error (`enc: rate control
-cannot converge at 128000 bps, 44100 Hz`) instead of hanging, so `task quality`
-reports `1 failed` and exits 1 for that case. It is not a quality regression,
-and that configuration is not in the committed gate grid (64 and 192 kbps). The
-other cases in a run over both sample rates, 64 to 192 kbps and all three
-coders completed. Only this one input and configuration is known to reach the
-state; which real signals could reach it has not been characterised.
+ignores SIGTERM while it does), so the harness does not start ffmpeg on this
+case. go-aac detects the condition and returns an error (`enc: rate control
+cannot converge at 128000 bps, 44100 Hz`) instead of hanging. `task quality`
+lists the case under "Failed cases", counts it as `1 failed (1 expected)` and
+still exits 0. Any other failed case fails the run, and so does this one if it
+starts to pass or fails for another reason. It is not a quality regression, and
+that configuration is not in the committed gate grid (64 and 192 kbps). The
+other cases in a run over both sample rates, 64 to 192 kbps and all three coders
+completed. Only this one input and configuration is known to reach the state;
+which real signals could reach it has not been characterised.
+
+A clean full run needs an ffmpeg whose `aac` encoder has the `nmr` coder, such
+as the pinned build in [PROVENANCE.md](../PROVENANCE.md). Without it every nmr
+case fails in ffmpeg and the run fails.
 
 ## Validation
 

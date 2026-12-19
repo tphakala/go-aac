@@ -59,18 +59,42 @@ var metrics = []metric{
 // next; it is emitted as the first field of every report.
 const reportSchemaVersion = 1
 
-// report is the whole run: provenance header plus every case.
+// report is the whole run: provenance header plus every case, measured or
+// failed.
 type report struct {
-	SchemaVersion int          `json:"schema_version"`
-	GeneratedUTC  string       `json:"generated_utc"`
-	GoAACRev      string       `json:"goaac_rev"`
-	FFmpegVersion string       `json:"ffmpeg_version"`
-	LibFDK        bool         `json:"libfdk"`
-	Tools         []string     `json:"tools"`
-	Seconds       int          `json:"seconds"`
-	Attempted     int          `json:"attempted"`
-	Failed        int          `json:"failed"`
-	Cases         []caseResult `json:"cases"`
+	SchemaVersion int           `json:"schema_version"`
+	GeneratedUTC  string        `json:"generated_utc"`
+	GoAACRev      string        `json:"goaac_rev"`
+	FFmpegVersion string        `json:"ffmpeg_version"`
+	LibFDK        bool          `json:"libfdk"`
+	Tools         []string      `json:"tools"`
+	Seconds       int           `json:"seconds"`
+	Attempted     int           `json:"attempted"`
+	Failed        int           `json:"failed"`
+	Failures      []caseFailure `json:"failures"`
+	Cases         []caseResult  `json:"cases"`
+}
+
+// caseFailure is one case that produced no result. Expected marks a
+// knownFailures case that failed for its listed reason.
+type caseFailure struct {
+	Program    string `json:"program"`
+	SampleRate int    `json:"sample_rate"`
+	Kbps       int    `json:"kbps"`
+	Coder      string `json:"coder"`
+	Error      string `json:"error"`
+	Expected   bool   `json:"expected"`
+}
+
+// expectedFailures counts the failures marked Expected; Failed includes them.
+func (r *report) expectedFailures() int {
+	n := 0
+	for i := range r.Failures {
+		if r.Failures[i].Expected {
+			n++
+		}
+	}
+	return n
 }
 
 // summaryKey groups the summary by sample rate, bitrate, AND coder. Keying on
@@ -175,9 +199,9 @@ func cell(s string) string {
 	return strings.NewReplacer("\\", "\\\\", "|", "\\|", "\n", " ", "\r", " ").Replace(s)
 }
 
-// writeMarkdown renders the full report: header, one table per sample rate
-// against ffmpeg's native aac (and, when present, against libfdk_aac), then
-// the per-(rate, bitrate, coder) summary.
+// writeMarkdown renders the full report: header, the failed cases when there
+// are any, one table per sample rate against ffmpeg's native aac (and, when
+// present, against libfdk_aac), then the per-(rate, bitrate, coder) summary.
 func writeMarkdown(w io.Writer, r *report) error {
 	var b strings.Builder
 	b.WriteString("# go-aac versus ffmpeg quality report\n\n")
@@ -185,10 +209,23 @@ func writeMarkdown(w io.Writer, r *report) error {
 	if r.LibFDK {
 		libfdk = "present"
 	}
-	fmt.Fprintf(&b, "- Generated: %s\n- go-aac: %s\n- Reference encoder: ffmpeg aac (%s)\n- libfdk_aac: %s\n- External metrics: %s\n- Program length: %d s\n- Cases: %d attempted, %d failed\n\n",
-		r.GeneratedUTC, r.GoAACRev, r.FFmpegVersion, libfdk, orNone(r.Tools), r.Seconds, r.Attempted, r.Failed)
+	fmt.Fprintf(&b, "- Generated: %s\n- go-aac: %s\n- Reference encoder: ffmpeg aac (%s)\n- libfdk_aac: %s\n- External metrics: %s\n- Program length: %d s\n- Cases: %d attempted, %d failed (%d expected)\n\n",
+		r.GeneratedUTC, r.GoAACRev, r.FFmpegVersion, libfdk, orNone(r.Tools), r.Seconds, r.Attempted, r.Failed, r.expectedFailures())
 	fmt.Fprintf(&b, "Metrics: SNR, BandSNR (bins at or below %.0f kHz), SegSNR, MOS (ViSQOL MOS-LQO), ODG (PEAQ basic): higher is better. LSD, PreEcho: lower is better. Bandwidth (kHz) is informational and is not scored. delta is go-aac minus the reference in that table. Lag is the measured alignment in samples: %d for go-aac and ffmpeg's aac encoder, about %d for libfdk_aac. n/a means the figure was not measured (the external tool was absent) or is undefined for that program (no attack detected, no active frame).\n\n",
 		quality.BandLimitHz/1000, goaacDelay, 2*goaacDelay)
+
+	if len(r.Failures) > 0 {
+		b.WriteString("## Failed cases\n\n| Program | Hz | kbps | coder | expected | error |\n|---|---|---|---|---|---|\n")
+		for i := range r.Failures {
+			f := &r.Failures[i]
+			expected := "no"
+			if f.Expected {
+				expected = "yes"
+			}
+			fmt.Fprintf(&b, "| %s | %d | %d | %s | %s | %s |\n", cell(f.Program), f.SampleRate, f.Kbps, cell(f.Coder), expected, cell(f.Error))
+		}
+		b.WriteString("\n")
+	}
 
 	sortedRates := caseRates(r.Cases)
 	b.WriteString("## Versus ffmpeg aac\n\n")
