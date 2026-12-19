@@ -21,10 +21,12 @@ GOAAC_FFMPEG=/path/to/pinned/ffmpeg scripts/bench-encoders.sh my.wav   # your ow
 
 Results for v0.7.2 on a 120 s 48 kHz mono recording at 128 kbps, over a real
 broadband recording that keeps the NMR search fully loaded; a sparse synthetic
-tone understates it. Each figure is the median of five runs on an otherwise
-idle machine, with both encoders pinned to one core. The ratio is CPU seconds,
-go-aac over FFmpeg; the FFmpeg CLI spawns helper threads, so CPU time compares
-more honestly than wall time.
+tone understates it. The clip is the 120 s that start one hour into a
+three-hour 16-bit recording; it is not published, so a run on your own audio
+will give somewhat different figures. Each figure is the median of five runs on
+an otherwise idle machine, with both encoders pinned to one core. The ratio is
+CPU seconds, go-aac over FFmpeg; the FFmpeg CLI spawns helper threads, so CPU
+time compares more honestly than wall time.
 
 | Coder | Platform | go-aac | FFmpeg | go/C |
 | ----- | -------- | -----: | -----: | ---: |
