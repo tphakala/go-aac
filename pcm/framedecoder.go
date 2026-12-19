@@ -116,13 +116,13 @@ func (d *FrameDecoder) DecodeFrame(dst, au []byte) (out []byte, samples int, err
 // decode.
 //
 // To seek to a target unit, call Reset, skip every unit from the start of the
-// stream up to the pre-roll, decode at least one pre-roll unit and discard its
-// PCM, then decode from the target. The pre-roll is needed because SkipFrame
-// clears the overlap-add state: the first unit decoded after a skip fades in
-// from silence and is not exact, and every later unit is byte-identical to a
-// linear decode. A forward seek can skip on from the current position
-// without Reset. Pass every unit in between, in stream order, since each one can
-// advance the generator.
+// stream up to the pre-roll, decode at least one pre-roll unit that does not
+// fail and discard its PCM, then decode from the target. The pre-roll is needed
+// because SkipFrame clears the overlap-add state: the first unit decoded after a
+// skip fades in from silence and is not exact, and every later unit is
+// byte-identical to a linear decode. A forward seek can skip on from the current
+// position without Reset. Pass every unit in between once, in stream order,
+// since each one can advance the generator.
 //
 // The framing of au, the errors and the state after an error are those of
 // DecodeFrame. In particular a failed unit, ErrNoAudioElement included, changes

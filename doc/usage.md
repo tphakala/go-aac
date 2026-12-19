@@ -121,15 +121,25 @@ not safe for concurrent use, but separate instances are independent.
 To seek, use `SkipFrame` for the units before the target. The noise generator
 behind perceptual noise substitution runs on from unit to unit, so jumping over
 units changes the noise in the rest of the stream, while skipping them keeps the
-output byte-identical to a linear decode. Decode at least one unit before the
-target and discard its PCM (the pre-roll), because the first unit decoded after a
-skip has no overlap from the unit before it and is not exact.
+output byte-identical to a linear decode. The first unit decoded after a skip has
+no overlap from the unit before it and is not exact, so decoding starts at an
+earlier unit whose PCM is discarded (the pre-roll). A unit that fails does not
+count as one, since it leaves the overlap cleared.
 
 ```go
 if err := fd.Reset(); err != nil {
     return err
 }
-preroll := max(target-1, 0)
+// The pre-roll is the last unit before the target that does not fail.
+preroll := 0
+for i, au := range units[:target] {
+    if fd.SkipFrame(au) == nil {
+        preroll = i
+    }
+}
+if err := fd.Reset(); err != nil {
+    return err
+}
 for _, au := range units[:preroll] {
     _ = fd.SkipFrame(au) // a failed unit changes no state, so go on
 }
@@ -145,8 +155,11 @@ for i, au := range units[preroll:] {
 ```
 
 `SkipFrame` parses the unit but does not reconstruct it, and the cost of a seek
-grows with the number of units skipped. A forward seek can skip on from the
-current position without `Reset`.
+grows with the number of units skipped, which the search for the pre-roll
+doubles. If the unit before the target is known to be good, the search can be left
+out and the pre-roll is `max(target-1, 0)`. A forward seek can then skip on from
+the current position without `Reset`, since each unit passes through the decoder
+once and in order.
 
 `aacpcm.ParseASC(asc)` reads an AudioSpecificConfig without building a decoder.
 
