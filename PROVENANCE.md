@@ -54,10 +54,10 @@ libm implementations measured 0.00 dB and FFmpeg's hand-written SIMD kernels
 Contraction-off is the semantics this port reproduces, not an arbitrary
 choice. Every committed C fixture under `internal/*/testdata/` was generated
 by a contraction-off build, the generators in `tools/ctwoloop` and `tools/ctns`
-record that in their headers, and `internal/coder/stereo_tools.go` splits the
-product into a temporary specifically to stop the Go compiler fusing the same
-expression. A contraction-on oracle does not fail loudly. It quietly becomes a
-different reference, and the PSNR gates then measure the port against
+record that in their headers, and `internal/coder/stereo_tools.go` converts
+each product explicitly (`float32(a*b)`) to stop the Go compiler fusing the
+same expression. A contraction-on oracle does not fail loudly. It quietly
+becomes a different reference, and the PSNR gates then measure the port against
 arithmetic it was never written to reproduce.
 
 ### Keeping the recipe honest
