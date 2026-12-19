@@ -208,6 +208,7 @@ func fixedSqrt(x int32, bits int) int32 {
 // branch and pass-2 loop of decode_spectrum_and_dequant
 // (aacdec_proc_template.c:88-99,327-348 @ d09d5afc3a), including the shared
 // ac->random_state that threads through every noise band in bitstream order.
+// skipNoise must advance that state by the same count.
 func (d *Decoder) dequant(sce *SCE) {
 	ics := &sce.ICS
 	offsets := ics.SWBOffset
@@ -248,5 +249,24 @@ func (d *Decoder) dequant(sce *SCE) {
 			}
 		}
 		coefBase += gLen << 7
+	}
+}
+
+// skipNoise advances the PNS generator past the noise bands of one parsed
+// channel without filling them. It must step exactly as often as dequant's
+// noise branch does, once per coefficient; FuzzDecodeFrame compares the two. It
+// has no C counterpart.
+func (d *Decoder) skipNoise(sce *SCE) {
+	ics := &sce.ICS
+	idx := 0
+	for g := range ics.NumWindowGroups {
+		for i := 0; i < ics.MaxSFB; i, idx = i+1, idx+1 {
+			if sce.BandType[idx] != NoiseBT {
+				continue
+			}
+			for range ics.GroupLen[g] * int(ics.SWBOffset[i+1]-ics.SWBOffset[i]) {
+				d.randomState = lcgRandom(d.randomState)
+			}
+		}
 	}
 }

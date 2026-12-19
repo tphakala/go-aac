@@ -18,9 +18,10 @@ import (
 // call, so a failed unit leaves no cross-frame parse state behind: decodeICSInfo
 // shifts WindowSequence and UseKBWindow in place while it parses, and
 // imdctAndWindowing reads index 1 of both as the previous window. The overlap
-// buffers and PNS state are only written by reconstruct, which a failed unit
-// never reaches. The configuration an ADTS decoder latches from its first
-// header is not rolled back here; pcm.FrameDecoder does that.
+// buffers and PNS state are only written by reconstruct and SkipFrame, both
+// after a successful parse, so a failed unit never touches them. The
+// configuration an ADTS decoder latches from its first header is not rolled back
+// here; pcm.FrameDecoder does that.
 func (d *Decoder) DecodeFrame(pkt []byte) error {
 	r := bits.NewReader(pkt)
 	if d.adts {

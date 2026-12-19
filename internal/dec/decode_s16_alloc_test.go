@@ -68,3 +68,43 @@ func TestAppendS16SteadyStateAllocs(t *testing.T) {
 		}
 	}
 }
+
+// TestSkipFrameDoesNotReconstruct pins that SkipFrame costs the parse alone: it
+// must not write the spectrum or the time samples, which only reconstruct fills.
+// A skip that ran reconstruct would leave the same generator and overlap state,
+// so no output comparison can notice it.
+func TestSkipFrameDoesNotReconstruct(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("testdata", "goenc_s48_128k.adts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	frames := splitADTSFrames(t, data)
+	if len(frames) < 12 {
+		t.Fatalf("only %d frames", len(frames))
+	}
+	d := NewADTS()
+	for i, f := range frames[:10] {
+		if _, _, err := d.AppendS16(nil, f); err != nil {
+			t.Fatalf("frame %d: %v", i, err)
+		}
+	}
+	ch := &d.che[TypeCPE][0].Ch
+	before := *ch
+	if err := d.SkipFrame(frames[10]); err != nil {
+		t.Fatal(err)
+	}
+	for c := range ch {
+		if ch[c].Coeffs != before[c].Coeffs || ch[c].Output != before[c].Output {
+			t.Errorf("channel %d: SkipFrame reconstructed the unit", c)
+		}
+	}
+	// The control: a decoded unit does write both.
+	if _, _, err := d.AppendS16(nil, frames[11]); err != nil {
+		t.Fatal(err)
+	}
+	for c := range ch {
+		if ch[c].Coeffs == before[c].Coeffs || ch[c].Output == before[c].Output {
+			t.Errorf("channel %d: a decode left the buffers unchanged, so this stream cannot show a reconstruction", c)
+		}
+	}
+}

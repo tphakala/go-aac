@@ -4,6 +4,7 @@ package pcm
 
 import (
 	"bytes"
+	"fmt"
 	"testing"
 )
 
@@ -130,21 +131,26 @@ func recoverySeeds(frames [][]byte, hdr int) [][]byte {
 }
 
 // fuzzRecovery runs the recovery property: decode f0..f2, feed one arbitrary
-// unit, then decode f3 and f4. When the arbitrary unit returned an error, f3
-// and f4 must be byte-identical to a reference decoder that never saw it. When
-// it decoded, state legitimately advanced and nothing more is asserted.
+// unit to one decoder through DecodeFrame and to another through SkipFrame, then
+// decode f3 and f4. Both calls must return the same error. When the arbitrary
+// unit returned an error, f3 and f4 must be byte-identical to a reference
+// decoder that never saw it. When it was accepted, state legitimately advanced,
+// so the two decoders are compared with each other instead, from f4 on: f3
+// overlaps the arbitrary unit, whose audio SkipFrame does not reconstruct.
 func fuzzRecovery(t *testing.T, mk func() *FrameDecoder, frames [][]byte, bad []byte) {
 	t.Helper()
-	d, ref := mk(), mk()
+	d, skip, ref := mk(), mk(), mk()
 	for i := range 3 {
-		if _, _, err := d.DecodeFrame(nil, frames[i]); err != nil {
-			t.Fatalf("frame %d: %v", i, err)
-		}
-		if _, _, err := ref.DecodeFrame(nil, frames[i]); err != nil {
-			t.Fatalf("reference frame %d: %v", i, err)
+		for _, dec := range []*FrameDecoder{d, skip, ref} {
+			if _, _, err := dec.DecodeFrame(nil, frames[i]); err != nil {
+				t.Fatalf("frame %d: %v", i, err)
+			}
 		}
 	}
 	_, _, badErr := d.DecodeFrame(nil, bad)
+	if skipErr := skip.SkipFrame(bad); fmt.Sprint(skipErr) != fmt.Sprint(badErr) {
+		t.Fatalf("SkipFrame returned %v, DecodeFrame %v", skipErr, badErr)
+	}
 	for i := 3; i < 5; i++ {
 		got, _, err := d.DecodeFrame(nil, frames[i])
 		if err != nil {
@@ -156,6 +162,13 @@ func fuzzRecovery(t *testing.T, mk func() *FrameDecoder, frames [][]byte, bad []
 		}
 		if badErr != nil && !bytes.Equal(got, want) {
 			t.Fatalf("frame %d differs from a decoder that never saw the failed unit (%v)", i, badErr)
+		}
+		skipped, _, err := skip.DecodeFrame(nil, frames[i])
+		if err != nil {
+			t.Fatalf("frame %d after the skipped unit: %v", i, err)
+		}
+		if (badErr != nil || i > 3) && !bytes.Equal(skipped, got) {
+			t.Fatalf("frame %d after SkipFrame of the arbitrary unit differs from after DecodeFrame (%v)", i, badErr)
 		}
 	}
 }
@@ -209,13 +222,6 @@ func FuzzFrameDecoderRawRecovery(f *testing.F) {
 			return
 		}
 		sel := data[0] & 1
-		mk := func() *FrameDecoder {
-			d, err := NewRawDecoder(ascs[sel])
-			if err != nil {
-				t.Fatalf("NewRawDecoder: %v", err)
-			}
-			return d
-		}
-		fuzzRecovery(t, mk, streams[sel], data[1:])
+		fuzzRecovery(t, rawDecoders(t, ascs[sel]), streams[sel], data[1:])
 	})
 }

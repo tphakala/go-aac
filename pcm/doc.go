@@ -125,6 +125,11 @@
 // match). A pooled Decoder decodes at zero allocations per frame in steady
 // state.
 //
+// FrameDecoder decodes discrete access units instead of a reader, one
+// DecodeFrame call each. Its SkipFrame passes a unit without reconstructing the
+// audio, so a caller that holds the units can seek and still get the bytes of a
+// linear decode; its documentation gives the steps.
+//
 // # Concurrency
 //
 // An Encoder is not safe for concurrent use; use one per goroutine, and the

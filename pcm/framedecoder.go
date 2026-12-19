@@ -43,8 +43,8 @@ type FrameDecoder struct {
 // NewADTSDecoder returns a FrameDecoder for a stream of self-describing ADTS
 // access units. The configuration (sample rate, channel count) is learned from
 // the first frame, so SampleRate and Channels report zero until the first
-// DecodeFrame; a mid-stream configuration change is then rejected as
-// ErrUnsupported.
+// DecodeFrame or SkipFrame succeeds; a mid-stream configuration change is then
+// rejected as ErrUnsupported.
 func NewADTSDecoder() *FrameDecoder {
 	return &FrameDecoder{dec: dec.NewADTS()}
 }
@@ -98,12 +98,48 @@ func (d *FrameDecoder) DecodeFrame(dst, au []byte) (out []byte, samples int, err
 	if d == nil || d.dec == nil {
 		return dst, 0, errNotInitialised
 	}
-	// Whether the decoder already knew its configuration before this call. An
-	// ADTS decoder learns it from a frame's header inside AppendS16, before the
-	// audio elements are parsed, so a first frame that turns out to carry no
-	// audio still leaves the decoder configured unless the rejection rolls back.
+	// Read before the call: an ADTS decoder learns its configuration from the
+	// frame's header inside AppendS16, and finishUnit needs the state before that.
 	configured := d.dec.Channels() != 0
 	out, samples, err = d.dec.AppendS16(dst, au)
+	if err := d.finishUnit(configured, err); err != nil {
+		return dst, 0, err
+	}
+	return out, samples, nil
+}
+
+// SkipFrame advances the decoder past one access unit without reconstructing
+// its audio, at the cost of the parse alone. Its purpose is an exact seek: the
+// generator behind perceptual noise substitution (PNS) runs on from unit to unit
+// for the whole stream, so a decoder that jumps over units produces different
+// noise from then on. Skipping them keeps the generator in step with a linear
+// decode.
+//
+// To seek to a target unit, call Reset, skip every unit from the start of the
+// stream up to the pre-roll, decode at least one pre-roll unit that does not
+// fail and discard its PCM, then decode from the target. The pre-roll is needed
+// because SkipFrame clears the overlap-add state: the first unit decoded after a
+// skip fades in from silence and is not exact, and every later unit is
+// byte-identical to a linear decode. A forward seek can skip on from the current
+// position without Reset. Pass every unit in between once, in stream order,
+// since each one can advance the generator.
+//
+// The framing of au, the errors and the state after an error are those of
+// DecodeFrame. In particular a failed unit, ErrNoAudioElement included, changes
+// no state, so a caller may go on to the next unit.
+func (d *FrameDecoder) SkipFrame(au []byte) error {
+	if d == nil || d.dec == nil {
+		return errNotInitialised
+	}
+	configured := d.dec.Channels() != 0 // read before the call, as in DecodeFrame
+	return d.finishUnit(configured, d.dec.SkipFrame(au))
+}
+
+// finishUnit turns the internal decoder's result for one access unit into the
+// error DecodeFrame and SkipFrame return, nil for a good unit, and undoes the
+// configuration a failed first ADTS unit latched. configured is whether the
+// decoder knew its configuration before the unit.
+func (d *FrameDecoder) finishUnit(configured bool, err error) error {
 	switch {
 	case err != nil:
 		err = mapErr(err)
@@ -114,26 +150,25 @@ func (d *FrameDecoder) DecodeFrame(dst, au []byte) (out []byte, samples int, err
 		// caller a phantom frame. Guarding here rather than in the shared internal
 		// decoder keeps the io.Reader Decoder's behaviour unchanged.
 		err = ErrNoAudioElement
+	default:
+		return nil
 	}
-	if err != nil {
-		// A first ADTS frame configures the decoder from its header before its
-		// payload is decoded, so a rejected payload would otherwise leave that
-		// configuration latched, and a later valid frame with a different one
-		// would be refused as a mid-stream change. Undo it so a failed first unit
-		// consumes no state. The internal decoder restores the payload parse state
-		// itself (the window history). A raw decoder's configuration comes from
-		// the ASC, not the frame, so it is never rolled back.
-		if !d.raw && !configured {
-			d.dec.ResetADTS()
-		}
-		return dst, 0, err
+	// A first ADTS frame configures the decoder from its header before its
+	// payload is decoded, so a rejected payload would otherwise leave that
+	// configuration latched, and a later valid frame with a different one
+	// would be refused as a mid-stream change. Undo it so a failed first unit
+	// consumes no state. The internal decoder restores the payload parse state
+	// itself (the window history). A raw decoder's configuration comes from
+	// the ASC, not the frame, so it is never rolled back.
+	if !d.raw && !configured {
+		d.dec.ResetADTS()
 	}
-	return out, samples, nil
+	return err
 }
 
 // SampleRate reports the stream sample rate in Hz, or zero before it is known.
 // A raw decoder knows it from construction; an ADTS decoder learns it from the
-// first decoded frame.
+// first frame it decodes or skips.
 func (d *FrameDecoder) SampleRate() int {
 	if d == nil || d.dec == nil {
 		return 0
@@ -143,7 +178,7 @@ func (d *FrameDecoder) SampleRate() int {
 
 // Channels reports the channel count (1 or 2), or zero before it is known. As
 // with SampleRate, a raw decoder knows it from construction and an ADTS decoder
-// from the first decoded frame.
+// from the first frame it decodes or skips.
 func (d *FrameDecoder) Channels() int {
 	if d == nil || d.dec == nil {
 		return 0
