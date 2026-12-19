@@ -7,11 +7,13 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	aac "github.com/tphakala/go-aac"
 	"github.com/tphakala/go-aac/internal/oracletest"
 )
 
@@ -117,5 +119,42 @@ func TestDecodeStreamVsOracle(t *testing.T) {
 			}
 			t.Logf("BYTE-IDENTICAL: %d bytes", len(got))
 		})
+	}
+}
+
+// TestDecoderSkipsNoAudioElement pins that the reader Decoder skips a frame
+// with no audio channel element without an error: splicing such frames into a
+// stream leaves its PCM unchanged. Only FrameDecoder reports them.
+func TestDecoderSkipsNoAudioElement(t *testing.T) {
+	cfg := frameDecoderConfigs[0].cfg
+	clean := encodeADTS(t, cfg, testPCM(4500, cfg))
+	frames := splitADTSFrames(t, clean)
+
+	spliced := bytes.Clone(frames[0])
+	for _, payload := range [][]byte{
+		{0xe0},             // bare END
+		{0xc1, 0xc0},       // FIL, END
+		{0x80, 0x00, 0xe0}, // DSE, END
+	} {
+		var err error
+		if spliced, err = aac.AppendADTSHeader(spliced, cfg.SampleRate, cfg.Channels, len(payload)); err != nil {
+			t.Fatal(err)
+		}
+		spliced = append(spliced, payload...)
+	}
+	for _, f := range frames[1:] {
+		spliced = append(spliced, f...)
+	}
+
+	want, err := io.ReadAll(mustDecoder(t, bytes.NewReader(clean)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(mustDecoder(t, bytes.NewReader(spliced)))
+	if err != nil {
+		t.Fatalf("stream with no-audio frames: %v", err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Errorf("PCM differs from the stream without the no-audio frames: %d bytes, want %d", len(got), len(want))
 	}
 }

@@ -490,17 +490,27 @@ func TestFrameDecoderNoAudioElement(t *testing.T) {
 					au = slices.Concat(hdr, u.payload)
 				}
 
-				dst := []byte{0xaa, 0xbb} // prefix that must survive an error unchanged
-				out, n, err := s.mk().DecodeFrame(dst, au)
-				if !errors.Is(err, ErrCorruptStream) {
-					t.Errorf("err = %v, want it to match ErrCorruptStream", err)
+				d := s.mk()
+				rejects := func(when string) {
+					t.Helper()
+					dst := []byte{0xaa, 0xbb} // prefix that must survive an error unchanged
+					out, n, err := d.DecodeFrame(dst, au)
+					if !errors.Is(err, ErrCorruptStream) {
+						t.Errorf("%s: err = %v, want it to match ErrCorruptStream", when, err)
+					}
+					if got := errors.Is(err, ErrNoAudioElement); got != u.noElement {
+						t.Errorf("%s: errors.Is(%v, ErrNoAudioElement) = %v, want %v", when, err, got, u.noElement)
+					}
+					if n != 0 || !bytes.Equal(out, dst) {
+						t.Errorf("%s: samples = %d, dst = %x, want 0 and %x", when, n, out, dst)
+					}
 				}
-				if got := errors.Is(err, ErrNoAudioElement); got != u.noElement {
-					t.Errorf("errors.Is(%v, ErrNoAudioElement) = %v, want %v", err, got, u.noElement)
+				rejects("first unit")
+				if _, _, err := d.DecodeFrame(nil, s.frames[0]); err != nil {
+					t.Fatalf("valid frame: %v", err)
 				}
-				if n != 0 || !bytes.Equal(out, dst) {
-					t.Errorf("on error: samples = %d, dst = %x, want 0 and %x", n, out, dst)
-				}
+				rejects("after a valid frame")
+				rejects("repeated")
 
 				fuzzRecovery(t, s.mk, s.frames, au)
 			})
