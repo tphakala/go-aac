@@ -108,10 +108,13 @@ for au := range units {
 
 `DecodeFrame` appends interleaved S16 PCM to a caller-owned buffer, decodes
 byte-identically to the reader `Decoder`, and allocates nothing in steady state.
+A unit that parses but holds no audio, only fill or data stream elements, returns
+`aacpcm.ErrNoAudioElement`, which wraps `ErrCorruptStream`. A damaged unit can
+match it too.
 A failed unit leaves the decoder as it was before the call, so the next valid
 unit decodes exactly as if the bad one had never arrived (use `Reset` to start a
-clean session). A corrupt unit that still parses is decoded as audio and does
-advance the state, as the codec requires. An ADTS `au` must hold exactly one
+clean session). A corrupt unit that decodes without an error is returned as audio
+and does advance the state, as the codec requires. An ADTS `au` must hold exactly one
 frame; the length field is not checked against the buffer. A `FrameDecoder` is
 not safe for concurrent use, but separate instances are independent.
 `aacpcm.ParseASC(asc)` reads an AudioSpecificConfig without building a decoder.

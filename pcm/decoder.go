@@ -40,6 +40,13 @@ var (
 	// detected only from ASC signalling; an ADTS HE-AACv2 stream surfaces as
 	// ErrUnsupportedSBR.
 	ErrUnsupportedPS = fmt.Errorf("%w + PS (HE-AACv2)", ErrUnsupportedSBR)
+	// ErrNoAudioElement reports an access unit that parsed to its end without a
+	// channel element (SCE or CPE): a bare END, or only fill and data stream
+	// elements. It wraps ErrCorruptStream. The unit consumed no decoder state, so
+	// a caller can go on to the next one. The parse stops at END and ignores what
+	// follows, so a damaged unit can match too. Only FrameDecoder.DecodeFrame
+	// returns it; the reader Decoder skips such a unit silently.
+	ErrNoAudioElement = fmt.Errorf("%w: no audio channel element in access unit", ErrCorruptStream)
 )
 
 // profileAACLC is the sole decoder profile in v1; Info.Profile is always this.

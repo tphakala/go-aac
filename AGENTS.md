@@ -50,7 +50,7 @@ A change that violates one of these is wrong even if tests pass.
 9. **Encoder input is validated, rate control cannot spin.** NaN or Inf samples return `ErrInvalidAudio` (the port of the C spectral-coefficient guard). Where the C rate loop would never exit, the Go port returns an error instead of hanging. Do not remove those exits (`internal/enc/encoder.go`: the StrictBitrate lambda floor and the "cannot converge" error).
 10. **Steady state does not allocate.** Encode, `EncodeFrame` and decode run at zero allocations per frame. Allocation tests (`pcm/encode_alloc_test.go`, `pcm/decoder_alloc_test.go`, `internal/dec/decode_s16_alloc_test.go`) enforce it, with the bound relaxed only under `-race`. Pooled objects (`EncodeInterleaved` draws from a pool) must be fully reset on reuse.
 11. **Concurrency.** `Encoder`, `FrameEncoder`, `Decoder` and `FrameDecoder` are not safe for concurrent use; separate instances are independent. The one-shot helpers are safe for concurrent use.
-12. **Typed errors with `%w`.** Sentinels live in `errors.go` (root) and `pcm/decoder.go`, `pcm/decode_oneshot.go`. `ErrUnsupportedSBR` wraps `ErrUnsupported`, and `ErrUnsupportedPS` wraps `ErrUnsupportedSBR`, so `errors.Is` works at every level.
+12. **Typed errors with `%w`.** Sentinels live in `errors.go` (root) and `pcm/decoder.go`, `pcm/decode_oneshot.go`. `ErrUnsupportedSBR` wraps `ErrUnsupported`, `ErrUnsupportedPS` wraps `ErrUnsupportedSBR`, and `ErrNoAudioElement` wraps `ErrCorruptStream`, so `errors.Is` works at every level.
 13. **Gapless is the muxer's job.** ADTS cannot signal encoder delay. `aac.EncoderDelay` and `FrameEncoder.Delay` are the contract with go-m4a's edit list; do not change the priming without the sibling in view.
 
 ## Layout

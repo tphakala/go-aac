@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"slices"
 	"testing"
 
 	aac "github.com/tphakala/go-aac"
@@ -458,25 +459,80 @@ func TestFrameDecoderRejectsBadASC(t *testing.T) {
 	}
 }
 
-// TestFrameDecoderRejectsEmptyFrame guards against a phantom-frame report: an
-// access unit that carries no audio channel element (a bare TypeEnd) decodes to
-// no audio, so DecodeFrame must return an error and append nothing rather than
-// claim a full frame of samples with zero bytes written.
-func TestFrameDecoderRejectsEmptyFrame(t *testing.T) {
+// TestFrameDecoderNoAudioElement pins ErrNoAudioElement: an access unit that
+// parses to its end without an SCE or CPE matches it, appends nothing, and
+// leaves the decoder as it was, while a unit that fails to parse matches
+// ErrCorruptStream only. Reporting success instead would claim a full frame of
+// samples with zero bytes written.
+func TestFrameDecoderNoAudioElement(t *testing.T) {
+	units := []struct {
+		name      string
+		payload   []byte
+		noElement bool
+	}{
+		{"bare END", []byte{0xe0}, true},
+		{"FIL only", []byte{0xc1, 0xc0}, true},
+		{"DSE only", []byte{0x80, 0x00, 0xe0}, true},
+		{"empty", nil, false},
+		{"CPE in a mono stream", bytes.Repeat([]byte{0x20}, 16), false},
+		{"FIL without END", []byte{0xc0}, false},
+	}
+	cfg := frameDecoderConfigs[0].cfg
+	for _, s := range recoveryStreams(t)[:2] { // the ADTS and raw streams of cfg
+		for _, u := range units {
+			t.Run(s.name+"/"+u.name, func(t *testing.T) {
+				au := u.payload
+				if s.hdr > 0 {
+					hdr, err := aac.AppendADTSHeader(nil, cfg.SampleRate, cfg.Channels, len(u.payload))
+					if err != nil {
+						t.Fatal(err)
+					}
+					au = slices.Concat(hdr, u.payload)
+				}
+
+				d := s.mk()
+				rejects := func(when string) {
+					t.Helper()
+					dst := []byte{0xaa, 0xbb} // prefix that must survive an error unchanged
+					out, n, err := d.DecodeFrame(dst, au)
+					if !errors.Is(err, ErrCorruptStream) {
+						t.Errorf("%s: err = %v, want it to match ErrCorruptStream", when, err)
+					}
+					if got := errors.Is(err, ErrNoAudioElement); got != u.noElement {
+						t.Errorf("%s: errors.Is(%v, ErrNoAudioElement) = %v, want %v", when, err, got, u.noElement)
+					}
+					if n != 0 || !bytes.Equal(out, dst) {
+						t.Errorf("%s: samples = %d, dst = %x, want 0 and %x", when, n, out, dst)
+					}
+				}
+				rejects("first unit")
+				if _, _, err := d.DecodeFrame(nil, s.frames[0]); err != nil {
+					t.Fatalf("valid frame: %v", err)
+				}
+				rejects("after a valid frame")
+				rejects("repeated")
+
+				fuzzRecovery(t, s.mk, s.frames, au)
+			})
+		}
+	}
+}
+
+// TestFrameDecoderNoAudioElementAllocs checks that skipping units with no audio
+// element costs no allocation, so a stream full of them creates no garbage.
+func TestFrameDecoderNoAudioElementAllocs(t *testing.T) {
 	d, err := NewRawDecoder([]byte{0x12, 0x10}) // AAC-LC, 44.1 kHz, stereo
 	if err != nil {
 		t.Fatal(err)
 	}
-	dst := []byte{0xaa, 0xbb}                       // sentinel prefix that must survive an error unchanged
-	out, n, err := d.DecodeFrame(dst, []byte{0xe0}) // 0xe0: first 3 bits are TypeEnd
-	if !errors.Is(err, ErrCorruptStream) {
-		t.Errorf("DecodeFrame(no-element AU) err = %v, want ErrCorruptStream", err)
-	}
-	if n != 0 {
-		t.Errorf("samples = %d, want 0 on error", n)
-	}
-	if !bytes.Equal(out, dst) {
-		t.Errorf("dst mutated on error: got %x, want %x", out, dst)
+	au := []byte{0xe0}
+	allocs := testing.AllocsPerRun(100, func() {
+		if _, _, err := d.DecodeFrame(nil, au); !errors.Is(err, ErrNoAudioElement) {
+			t.Fatalf("err = %v, want ErrNoAudioElement", err)
+		}
+	})
+	if allocs != 0 {
+		t.Errorf("allocs per rejected unit = %v, want 0", allocs)
 	}
 }
 
