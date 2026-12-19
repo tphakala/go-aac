@@ -36,12 +36,15 @@ func (d *Decoder) AppendS16(dst, pkt []byte) (out []byte, samples int, err error
 // SkipFrame parses one access unit and advances the cross-frame state past it
 // without reconstructing its audio. The window history and the PNS generator end
 // up as AppendS16 would leave them. The overlap buffers of the unit's elements
-// are cleared, as the C decoder's flush does on a seek (libavcodec/aac/aacdec.c
-// @ d09d5afc3a), because the overlap they hold belongs to an earlier unit.
+// are cleared, as the C decoder's flush does on a seek
+// (libavcodec/aac/aacdec.c:556-570 @ d09d5afc3a), because the overlap they hold
+// belongs to an earlier unit.
 //
 // On error the state is as AppendS16 leaves it on error. A unit that parses but
-// lists no channel element changes nothing: the loop walks Elems rather than
-// the che grid so that such a unit keeps the overlap.
+// lists no channel element returns nil and keeps the overlap and the generator,
+// which is why the loop walks Elems rather than the che grid. On an ADTS decoder
+// such a first unit still latches its header's configuration; pcm.FrameDecoder
+// rolls that back.
 func (d *Decoder) SkipFrame(pkt []byte) error {
 	if err := d.DecodeFrame(pkt); err != nil {
 		return err
