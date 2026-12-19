@@ -86,7 +86,7 @@ Tests run without audio hardware. Oracle tests skip when `GOAAC_FFMPEG` is unset
 - **Quality gate.** `TestQualityBaseline` (`tools/quality`) re-measures the encoder on a deterministic synthetic corpus against `tools/quality/testdata/baseline.json`. Refreshing the baseline is a deliberate, reviewed action.
 - **Build states.** The suite must pass in three states: default, `-tags noasm`, and SIMD compiled in but masked with `SIMD_DISABLE=all`. `TestSIMDDisableEnvIsHonoured` proves the masking took effect.
 - **Race and non-race.** Some tests shrink or skip under `-race` (`edge_soak_race_test.go`, `pcm/raceflag_race_test.go`), so both lanes matter.
-- **Known failing quality case.** The full `task quality` report is expected to fail one case (twoloop, `bird-chirps`, 44.1 kHz, 128 kbps: rate control cannot converge, by design). It is listed in `knownFailures` (`tools/quality/run.go`), so the run reports it as expected and still exits 0; any other failed case exits 1, and so does this one if it starts to pass or fails for another reason. It is not in the committed gate grid.
+- **Known failing quality case.** The full `task quality` report is expected to fail one case (twoloop, `bird-chirps`, 44.1 kHz, 128 kbps: rate control cannot converge, by design). It is listed in `knownFailures` (`tools/quality/run.go`), so the run reports it as expected and still exits 0; any other failed case fails the run, and so does this one if it starts to pass or fails for another reason. It is not in the committed gate grid.
 
 ## Commands
 
