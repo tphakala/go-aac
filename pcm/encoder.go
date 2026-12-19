@@ -131,7 +131,7 @@ func (e *Encoder) AudioSpecificConfig() []byte {
 }
 
 // release drops every reference to the caller's stream and disarms the
-// encoder. It backs both the pooled EncodeInterleaved teardown and the head of
+// encoder. It backs both the pooled one-shot teardown and the head of
 // Reset: an encoder that is idle in the pool, or whose Reset failed, must pin
 // neither the caller's sink nor a latched error (which wraps whatever that
 // sink put in it), and must not be able to encode into the released sink

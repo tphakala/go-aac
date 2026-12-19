@@ -18,6 +18,9 @@ cfg := aacpcm.Config{SampleRate: 48000, BitDepth: 16, Channels: 1, Bitrate: 9600
 // One shot (encoder drawn from a pool, safe for concurrent use):
 err := aacpcm.EncodeInterleaved(w, cfg, pcmBytes)
 
+// The same, cancellable. After a cancel, discard what is on w:
+err = aacpcm.EncodeInterleavedContext(ctx, w, cfg, pcmBytes)
+
 // Or streaming, accepting any chunk size:
 e, err := aacpcm.NewEncoder(w, cfg)
 _, err = io.Copy(e, src)

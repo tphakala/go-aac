@@ -41,6 +41,11 @@
 //
 //	err := aacpcm.EncodeInterleaved(w, cfg, pcmBytes)
 //
+// EncodeInterleavedContext is the same with cancellation: it checks the context
+// before each input frame and before closing the stream, and returns an error
+// wrapping ctx.Err(). Frames already encoded stay on the sink, so the caller
+// discards the output of a canceled call.
+//
 // # Muxing into MP4
 //
 // A caller putting AAC-LC into MP4 or fragmented MP4 (CMAF) needs the
@@ -124,7 +129,8 @@
 //
 // An Encoder is not safe for concurrent use; use one per goroutine, and the
 // same holds for a FrameEncoder, a FrameDecoder and a Decoder. The package-level
-// EncodeInterleaved function is safe for concurrent use.
+// EncodeInterleaved and EncodeInterleavedContext functions are safe for
+// concurrent use.
 //
 // # SIMD kernels
 //
