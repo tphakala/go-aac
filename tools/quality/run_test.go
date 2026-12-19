@@ -127,12 +127,24 @@ func TestRunExitCodeForFailedCases(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var counts struct{ Attempted, Failed int }
-			if err := json.Unmarshal(raw, &counts); err != nil {
+			var rep struct {
+				Attempted, Failed int
+				Failures          []caseFailure
+			}
+			if err := json.Unmarshal(raw, &rep); err != nil {
 				t.Fatal(err)
 			}
-			if counts.Attempted != c.failed || counts.Failed != c.failed {
-				t.Fatalf("report counts %+v, want %d attempted and failed", counts, c.failed)
+			if rep.Attempted != c.failed || rep.Failed != c.failed || len(rep.Failures) != c.failed {
+				t.Fatalf("report counts %+v, want %d attempted and failed", rep, c.failed)
+			}
+			// twoloop is last in both coder lists, so its entry is the last one.
+			known := rep.Failures[c.failed-1]
+			if !strings.Contains(known.Error, enc.ErrRateControlStuck.Error()) {
+				t.Errorf("known failure reported with error %q, want %q in it", known.Error, enc.ErrRateControlStuck)
+			}
+			known.Error = ""
+			if want := (caseFailure{Program: "bird-chirps", SampleRate: 44100, Kbps: 128, Coder: "twoloop", Expected: true}); known != want {
+				t.Errorf("known failure reported as %+v, want %+v", known, want)
 			}
 		})
 	}
