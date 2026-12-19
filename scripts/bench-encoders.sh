@@ -49,6 +49,8 @@ fi
 
 parent="${GOAAC_BENCH_WORK:-${TMPDIR:-/tmp}}"
 mkdir -p "$parent"
+# Absolute, because the wav2aac build below runs from the module root.
+parent="$(cd "$parent" && pwd)"
 work="$(mktemp -d "$parent/go-aac-bench.XXXXXX")"
 echo "outputs: $work"
 
@@ -72,7 +74,7 @@ echo "input: $input ($insz bytes)"
 echo "ffmpeg: $("$ff" -hide_banner -version 2>/dev/null | head -1)"
 
 echo "building wav2aac..."
-go build -o "$work/wav2aac" "$repo_root/tools/wav2aac"
+go build -C "$repo_root" -o "$work/wav2aac" ./tools/wav2aac
 
 cat "$input" >/dev/null # warm the page cache
 

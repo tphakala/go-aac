@@ -5,7 +5,6 @@ package pcm
 import (
 	"bytes"
 	"errors"
-	"fmt"
 
 	"github.com/tphakala/go-aac/internal/dec"
 )
@@ -74,17 +73,17 @@ func NewRawDecoder(asc []byte) (*FrameDecoder, error) {
 //
 // au is read-only and not retained. On error the returned slice is dst
 // unchanged and the sample count is zero, and a decode error is one of the
-// package sentinels (ErrCorruptStream for malformed input, including an access
-// unit that carries no audio; ErrUnsupported and its SBR/PS refinements for a
-// valid stream outside the AAC-LC scope), testable with errors.Is. A decode
-// error does not consume decoder state: the failed unit leaves the
-// configuration, overlap-add, window history and PNS state untouched, so
-// the next valid unit decodes byte-identically to a decoder that never saw the
-// failed one, and a caller may skip a corrupt access unit and decode the next,
-// or Reset for a clean session. A corrupt unit that still parses is decoded as
-// audio and does advance the state. The output recovered after an error is
-// not guaranteed to match what another AAC decoder produces after the same
-// error.
+// package sentinels (ErrCorruptStream for malformed input; ErrNoAudioElement,
+// which wraps it, for a unit that parses but holds no SCE or CPE;
+// ErrUnsupported and its SBR/PS refinements for a valid stream outside the
+// AAC-LC scope), testable with errors.Is. A decode error does not consume
+// decoder state: the failed unit leaves the configuration, overlap-add, window
+// history and PNS state untouched, so the next valid unit decodes
+// byte-identically to a decoder that never saw the failed one, and a caller may
+// skip a corrupt access unit and decode the next, or Reset for a clean session.
+// A corrupt unit that still parses is decoded as audio and does advance the
+// state. The output recovered after an error is not guaranteed to match what
+// another AAC decoder produces after the same error.
 //
 // For an ADTS decoder, au must hold exactly one ADTS frame. The decoder parses
 // the frame from its header and payload and does not compare aac_frame_length
@@ -105,35 +104,29 @@ func (d *FrameDecoder) DecodeFrame(dst, au []byte) (out []byte, samples int, err
 	// audio still leaves the decoder configured unless the rejection rolls back.
 	configured := d.dec.Channels() != 0
 	out, samples, err = d.dec.AppendS16(dst, au)
+	switch {
+	case err != nil:
+		err = mapErr(err)
+	case len(d.dec.Elems) == 0:
+		// The unit parsed but holds no audio channel element (only DSE/FIL, or a
+		// bare TypeEnd). It reconstructs to no audio, yet the internal decode
+		// still reports a full frame of samples, so reject it rather than hand the
+		// caller a phantom frame. Guarding here rather than in the shared internal
+		// decoder keeps the io.Reader Decoder's behaviour unchanged.
+		err = ErrNoAudioElement
+	}
 	if err != nil {
 		// A first ADTS frame configures the decoder from its header before its
-		// payload is decoded, so a payload error would otherwise leave that
-		// header-derived config latched, for the same reason the no-element path
-		// below rolls back. Undo it so a failed first unit consumes no state. The
-		// internal decoder restores the payload parse state itself (the window
-		// history); this rollback covers only the header-derived configuration.
+		// payload is decoded, so a rejected payload would otherwise leave that
+		// configuration latched, and a later valid frame with a different one
+		// would be refused as a mid-stream change. Undo it so a failed first unit
+		// consumes no state. The internal decoder restores the payload parse state
+		// itself (the window history). A raw decoder's configuration comes from
+		// the ASC, not the frame, so it is never rolled back.
 		if !d.raw && !configured {
 			d.dec.ResetADTS()
 		}
-		return dst, 0, mapErr(err)
-	}
-	// An access unit with no audio channel element (only DSE/FIL, or a bare
-	// TypeEnd) reconstructs to no audio, yet the internal decode still reports a
-	// full frame of samples. Reject it so the caller is never handed a phantom
-	// frame whose reported sample count does not match the PCM appended; no valid
-	// AAC-LC audio frame omits its SCE/CPE. Guarding here rather than in the
-	// shared internal decoder keeps the io.Reader Decoder's behaviour unchanged.
-	if len(out)-len(dst) != samples*d.dec.Channels()*2 {
-		// A first ADTS frame that carried no audio still configured the decoder
-		// from its header. Undo that so the rejected unit consumes no state, as
-		// the doc promises: otherwise a later valid frame with a different
-		// configuration would be wrongly rejected as a mid-stream change. A raw
-		// decoder's configuration comes from the ASC, not the frame, so it is
-		// never rolled back.
-		if !d.raw && !configured {
-			d.dec.ResetADTS()
-		}
-		return dst, 0, fmt.Errorf("%w: no audio channel element in access unit", ErrCorruptStream)
+		return dst, 0, err
 	}
 	return out, samples, nil
 }

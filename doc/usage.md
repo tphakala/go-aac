@@ -108,6 +108,9 @@ for au := range units {
 
 `DecodeFrame` appends interleaved S16 PCM to a caller-owned buffer, decodes
 byte-identically to the reader `Decoder`, and allocates nothing in steady state.
+A unit that parses but holds no audio, only fill or data stream elements, returns
+`aacpcm.ErrNoAudioElement`. It wraps `ErrCorruptStream`, so test it first to tell
+such a unit from a damaged one.
 A failed unit leaves the decoder as it was before the call, so the next valid
 unit decodes exactly as if the bad one had never arrived (use `Reset` to start a
 clean session). A corrupt unit that still parses is decoded as audio and does
