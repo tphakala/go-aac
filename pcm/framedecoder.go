@@ -81,9 +81,9 @@ func NewRawDecoder(asc []byte) (*FrameDecoder, error) {
 // history and PNS state untouched, so the next valid unit decodes
 // byte-identically to a decoder that never saw the failed one, and a caller may
 // skip a corrupt access unit and decode the next, or Reset for a clean session.
-// A corrupt unit that still parses is decoded as audio and does advance the
-// state. The output recovered after an error is not guaranteed to match what
-// another AAC decoder produces after the same error.
+// A corrupt unit that decodes without an error is returned as audio and does
+// advance the state. The output recovered after an error is not guaranteed to
+// match what another AAC decoder produces after the same error.
 //
 // For an ADTS decoder, au must hold exactly one ADTS frame. The decoder parses
 // the frame from its header and payload and does not compare aac_frame_length
