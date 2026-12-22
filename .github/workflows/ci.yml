@@ -89,11 +89,10 @@ jobs:
           files: coverage.out
           fail_ci_if_error: false
 
-      # The default build (tested above) links the f32.MinIdxOfSumRows trellis
-      # kernel, the f32.AbsPow34 magnitude kernel, and the f32 QuantizeBands
-      # quantizer. The noasm build is the pure-Go fallback with no linked
-      # assembly; its scalar kernels are byte-identical but must be tested on
-      # every arch this matrix covers or they can rot unnoticed.
+      # The default build (tested above) links the SIMD kernels. The noasm build
+      # is the pure-Go fallback with no linked assembly; its scalar kernels are
+      # byte-identical but must be tested on every arch this matrix covers or
+      # they can rot unnoticed.
       - name: Run tests (noasm)
         run: go test -race -tags noasm ./...
 
@@ -270,6 +269,9 @@ jobs:
       # The SIMD band-cost kernel (default build) against the scalar loop it must match.
       - name: Fuzz SIMD band cost differential
         run: scripts/fuzz-smoke.sh FuzzBandCostEquiv ./internal/coder/ 20
+      # The SIMD FFT stage of the MDCT (default build) against the scalar stage it must match.
+      - name: Fuzz SIMD FFT stage differential
+        run: scripts/fuzz-smoke.sh FuzzFFTStageEquiv ./internal/mdct/ 20
 
   # The differential/PSNR gates are the only check that can tell a correct
   # encoder from a plausible-but-wrong one; PSNR alone cannot see a misported

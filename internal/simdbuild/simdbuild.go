@@ -9,7 +9,8 @@
 // internal/coder/bandcost_{simd,noasm}.go,
 // internal/psy/hpfilter_{simd,noasm}.go,
 // internal/dsp/abspow34_{simd,noasm}.go,
-// internal/dsp/quantizebands_{simd,noasm}.go).
+// internal/dsp/quantizebands_{simd,noasm}.go,
+// internal/mdct/fftstage_{simd,noasm}.go).
 //
 // Its reason to exist is that code with no kernel of its own, in particular the
 // public aac.SIMDEnabled accessor, would otherwise have to carry the build tag

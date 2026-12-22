@@ -12,8 +12,9 @@ import (
 //	X[k] = scale * sum_{j=0}^{2n-1} x[j] * cos(pi/n * (j + 0.5 + n/2) * (k + 0.5))
 //
 // Mirrors libavutil/tx_template.c:ff_tx_mdct_fwd and ff_tx_mdct_gen_exp
-// @ d09d5afc3a (fold 2n reals into n/2 complex points, n/2-point forward
-// FFT, post-rotation; sqrt(scale) folded into the twiddles twice).
+// @ d09d5afc3a (fold 2n reals into n/2 complex points in the FFT's input
+// order, n/2-point forward FFT, post-rotation; sqrt(scale) folded into the
+// twiddles twice).
 type MDCT struct {
 	n            int
 	fft          *fft
@@ -55,15 +56,24 @@ func New(n int, scale float64) *MDCT {
 
 // Transform writes n coefficients to dst from 2n samples in src.
 //
-// Both slices are re-sliced to their exact length first, so a caller that
-// passes a short buffer fails here rather than part-way through, leaving dst
-// half written.
+// Both slices are re-sliced to their exact length first, so a buffer without
+// the capacity for it fails here rather than part-way through, leaving dst half
+// written.
+//
+// The body follows ff_tx_mdct_fwd (tx_template.c:1273-1310 @ d09d5afc3a) loop
+// by loop. The first loop writes each folded point to its reordered index
+// (z[sub_map[i]] in the C, "Folding and pre-reindexing"). The permutation itself
+// differs, because it belongs to the FFT: split-radix order in the C,
+// bit-reversed order here. The scratch and twiddle slices are held in locals,
+// which spares a reload through m on every element.
 func (m *MDCT) Transform(dst, src []float32) {
 	n := m.n
 	dst = dst[:n]
 	src = src[:2*n]
 	len2, len4, len3 := n/2, n/4, 3*(n/2)
-	for i := range len2 {
+	zre, zim := m.zre[:len2], m.zim[:len2]
+	expRe, expIm := m.expRe[:len2], m.expIm[:len2]
+	for i, idx := range m.fft.rev[:len2] { // Folding and pre-reindexing
 		k := 2 * i
 		var tre, tim float64
 		if k < len2 {
@@ -73,18 +83,18 @@ func (m *MDCT) Transform(dst, src []float32) {
 			tre = float64(-src[len2+k]) - float64(src[5*len2-1-k])
 			tim = float64(src[k-len2]) - float64(src[len3-1-k])
 		}
-		er, ei := m.expRe[i], m.expIm[i]
-		m.zim[i] = float64(tre*er) - float64(tim*ei) // no FMA
-		m.zre[i] = float64(tre*ei) + float64(tim*er) // no FMA
+		er, ei := expRe[i], expIm[i]
+		zim[idx] = float64(tre*er) - float64(tim*ei) // no FMA
+		zre[idx] = float64(tre*ei) + float64(tim*er) // no FMA
 	}
-	m.fft.transform(m.zre, m.zim)
+	m.fft.transform(zre, zim)
 	for i := range len4 {
 		i0, i1 := len4+i, len4-i-1
-		e0r, e0i := m.expRe[i0], m.expIm[i0]
-		e1r, e1i := m.expRe[i1], m.expIm[i1]
-		dst[2*i1+1] = float32(float64(m.zre[i0]*e0i) - float64(m.zim[i0]*e0r)) // no FMA
-		dst[2*i0] = float32(float64(m.zre[i0]*e0r) + float64(m.zim[i0]*e0i))   // no FMA
-		dst[2*i0+1] = float32(float64(m.zre[i1]*e1i) - float64(m.zim[i1]*e1r)) // no FMA
-		dst[2*i1] = float32(float64(m.zre[i1]*e1r) + float64(m.zim[i1]*e1i))   // no FMA
+		z0r, z0i, e0r, e0i := zre[i0], zim[i0], expRe[i0], expIm[i0]
+		z1r, z1i, e1r, e1i := zre[i1], zim[i1], expRe[i1], expIm[i1]
+		dst[2*i1+1] = float32(float64(z0r*e0i) - float64(z0i*e0r)) // no FMA
+		dst[2*i0] = float32(float64(z0r*e0r) + float64(z0i*e0i))   // no FMA
+		dst[2*i0+1] = float32(float64(z1r*e1i) - float64(z1i*e1r)) // no FMA
+		dst[2*i1] = float32(float64(z1r*e1r) + float64(z1i*e1i))   // no FMA
 	}
 }

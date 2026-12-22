@@ -7,6 +7,7 @@ import (
 
 	"github.com/tphakala/go-aac/internal/coder"
 	"github.com/tphakala/go-aac/internal/dsp"
+	"github.com/tphakala/go-aac/internal/mdct"
 	"github.com/tphakala/go-aac/internal/psy"
 )
 
@@ -43,6 +44,10 @@ func TestSIMDEnabledMatchesKernels(t *testing.T) {
 	if dsp.QuantizeBandsIsSIMD != SIMDEnabled() {
 		t.Errorf("dsp.QuantizeBandsIsSIMD = %v, SIMDEnabled() = %v",
 			dsp.QuantizeBandsIsSIMD, SIMDEnabled())
+	}
+	if mdct.FFTStageIsSIMD != SIMDEnabled() {
+		t.Errorf("mdct.FFTStageIsSIMD = %v, SIMDEnabled() = %v",
+			mdct.FFTStageIsSIMD, SIMDEnabled())
 	}
 	if coder.NMRTrellisIsSIMD != SIMDEnabled() {
 		t.Errorf("coder.NMRTrellisIsSIMD = %v, SIMDEnabled() = %v",
