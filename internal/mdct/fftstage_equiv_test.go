@@ -94,7 +94,7 @@ func TestFFTStageMatchesScalar(t *testing.T) {
 // FuzzFFTStageEquiv is TestFFTStageMatchesScalar over fuzzed seeds.
 func FuzzFFTStageEquiv(f *testing.F) {
 	for class := range fftStageInputs {
-		f.Add(uint8(class), int64(1))
+		f.Add(uint8(class), int64(2)) // seed 1 is the test's
 	}
 	f.Fuzz(func(t *testing.T, class uint8, seed int64) {
 		checkFFTStages(t, fftStageInputs[int(class)%len(fftStageInputs)].draw, seed)
