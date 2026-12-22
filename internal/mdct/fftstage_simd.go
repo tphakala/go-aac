@@ -18,8 +18,9 @@ const FFTStageIsSIMD = true
 // FMA) on every path and so is bit-identical to fftStageScalar.
 //
 // f64.ButterflyComplex, f64.ButterflyComplexStage4 and f64.FFTPlan must not
-// replace it: they fuse on their vector paths. No golden would notice;
-// fftstage_equiv_test.go does, and says why.
+// replace it: they fuse on their vector paths. No golden would notice, as
+// fftstage_equiv_test.go explains, and that test notices one only when it is
+// called from fftStage or fft.transform.
 func fftStage(re, im []float64, span int, twRe, twIm []float64) {
 	f64.ButterflyComplexStage(re, im, span, twRe, twIm)
 }
