@@ -3,12 +3,14 @@
 package aac
 
 import (
+	"path/filepath"
 	"testing"
 
 	"github.com/tphakala/go-aac/internal/coder"
 	"github.com/tphakala/go-aac/internal/dsp"
 	"github.com/tphakala/go-aac/internal/mdct"
 	"github.com/tphakala/go-aac/internal/psy"
+	"github.com/tphakala/go-aac/internal/simdbuild"
 )
 
 // TestSIMDEnabledMatchesKernels asserts that what SIMDEnabled reports is what
@@ -23,38 +25,37 @@ import (
 // catches that.
 //
 // It checks which dispatch file each package compiled, not that the compiled
-// dispatch reaches github.com/tphakala/simd, and it knows only the dispatch pairs
-// named below. So every dispatch pair gated on noasm owes this file a
-// <Kernel>IsSIMD constant and a line here; a pair that skips both is invisible
-// to it.
+// dispatch reaches github.com/tphakala/simd. Every dispatch pair gated on noasm
+// owes this file a <Kernel>IsSIMD constant and a line in the table, and an
+// internal/*/*_simd.go file without a line fails the test.
 //
 // This file carries no build tag on purpose, so the assertion runs in both
 // builds rather than only in the one the tag selects. It does not subsume the
 // tagged pair in simd_noasm_test.go and simd_simd_test.go: those are each gated
 // by a literal build tag (noasm / !noasm) that this file never carries.
 func TestSIMDEnabledMatchesKernels(t *testing.T) {
-	if psy.HpFilterIsSIMD != SIMDEnabled() {
-		t.Errorf("psy.HpFilterIsSIMD = %v, SIMDEnabled() = %v",
-			psy.HpFilterIsSIMD, SIMDEnabled())
+	isSIMD := map[string]bool{
+		"internal/coder/bandcost_simd.go":      coder.BandCostIsSIMD,
+		"internal/coder/nmr_trellis_simd.go":   coder.NMRTrellisIsSIMD,
+		"internal/dsp/abspow34_simd.go":        dsp.AbsPow34IsSIMD,
+		"internal/dsp/quantizebands_simd.go":   dsp.QuantizeBandsIsSIMD,
+		"internal/mdct/fftstage_simd.go":       mdct.FFTStageIsSIMD,
+		"internal/psy/hpfilter_simd.go":        psy.HpFilterIsSIMD,
+		"internal/simdbuild/simdbuild_simd.go": simdbuild.Enabled,
 	}
-	if dsp.AbsPow34IsSIMD != SIMDEnabled() {
-		t.Errorf("dsp.AbsPow34IsSIMD = %v, SIMDEnabled() = %v",
-			dsp.AbsPow34IsSIMD, SIMDEnabled())
+	for file, got := range isSIMD {
+		if got != SIMDEnabled() {
+			t.Errorf("%s: compiled as SIMD = %v, SIMDEnabled() = %v", file, got, SIMDEnabled())
+		}
 	}
-	if dsp.QuantizeBandsIsSIMD != SIMDEnabled() {
-		t.Errorf("dsp.QuantizeBandsIsSIMD = %v, SIMDEnabled() = %v",
-			dsp.QuantizeBandsIsSIMD, SIMDEnabled())
+	// No matches when the test binary runs away from the source tree.
+	files, err := filepath.Glob("internal/*/*_simd.go")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if mdct.FFTStageIsSIMD != SIMDEnabled() {
-		t.Errorf("mdct.FFTStageIsSIMD = %v, SIMDEnabled() = %v",
-			mdct.FFTStageIsSIMD, SIMDEnabled())
-	}
-	if coder.NMRTrellisIsSIMD != SIMDEnabled() {
-		t.Errorf("coder.NMRTrellisIsSIMD = %v, SIMDEnabled() = %v",
-			coder.NMRTrellisIsSIMD, SIMDEnabled())
-	}
-	if coder.BandCostIsSIMD != SIMDEnabled() {
-		t.Errorf("coder.BandCostIsSIMD = %v, SIMDEnabled() = %v",
-			coder.BandCostIsSIMD, SIMDEnabled())
+	for _, file := range files {
+		if _, ok := isSIMD[filepath.ToSlash(file)]; !ok {
+			t.Errorf("%s is a dispatch file with no entry in this test", file)
+		}
 	}
 }

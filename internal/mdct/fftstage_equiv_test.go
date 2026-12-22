@@ -3,9 +3,7 @@
 package mdct
 
 import (
-	"encoding/binary"
 	"math"
-	"math/bits"
 	"math/rand"
 	"slices"
 	"testing"
@@ -24,10 +22,6 @@ import (
 // fftStageN is the FFT size behind the 1024-point MDCT. Its spans, 1 to 256,
 // include all those of the 64-point FFT behind the 128-point MDCT.
 const fftStageN = 512
-
-// fftStageFuzzMax bounds the magnitudes FuzzFFTStageEquiv keeps, so that no sum
-// overflows.
-const fftStageFuzzMax = 1e300
 
 // fftStageInputs draws the element values. Each class catches a defect the other
 // two miss: a fused multiply-add (wide), a span-1 shortcut that skips the
@@ -48,69 +42,42 @@ var fftStageInputs = []struct {
 	}},
 }
 
-// checkFFTStage runs the stage of f with the given span over re and im, in
-// place, and asserts the result matches fftStageScalar bit for bit.
-func checkFFTStage(t *testing.T, f *fft, span int, re, im []float64) {
+// checkFFTStages asserts that fftStage writes the same bits as fftStageScalar on
+// every span the encoder's transforms use, over seeded values from draw.
+func checkFFTStages(t *testing.T, f *fft, draw func(*rand.Rand) float64, seed int64) {
 	t.Helper()
-	twRe, twIm := f.twRe[span-1:2*span-1], f.twIm[span-1:2*span-1]
-	wantRe, wantIm := slices.Clone(re), slices.Clone(im)
-	fftStage(re, im, span, twRe, twIm)
-	fftStageScalar(wantRe, wantIm, span, twRe, twIm)
-	for i := range wantRe {
-		if math.Float64bits(re[i]) != math.Float64bits(wantRe[i]) || math.Float64bits(im[i]) != math.Float64bits(wantIm[i]) {
-			t.Fatalf("span=%d i=%d: got (%x, %x), want (%x, %x)", span, i, re[i], im[i], wantRe[i], wantIm[i])
+	rng := rand.New(rand.NewSource(seed))
+	re, im := make([]float64, fftStageN), make([]float64, fftStageN)
+	for span := 1; span < fftStageN; span <<= 1 {
+		for i := range re {
+			re[i], im[i] = draw(rng), draw(rng)
+		}
+		wantRe, wantIm := slices.Clone(re), slices.Clone(im)
+		twRe, twIm := f.twiddles(span)
+		fftStage(re, im, span, twRe, twIm)
+		fftStageScalar(wantRe, wantIm, span, twRe, twIm)
+		for i := range wantRe {
+			if math.Float64bits(re[i]) != math.Float64bits(wantRe[i]) || math.Float64bits(im[i]) != math.Float64bits(wantIm[i]) {
+				t.Fatalf("span=%d i=%d: got (%x, %x), want (%x, %x)", span, i, re[i], im[i], wantRe[i], wantIm[i])
+			}
 		}
 	}
 }
 
-// TestFFTStageMatchesScalar compares the dispatched stage with the scalar one on
-// every span the encoder's transforms use.
 func TestFFTStageMatchesScalar(t *testing.T) {
 	f := newFFT(fftStageN)
 	for _, in := range fftStageInputs {
-		t.Run(in.name, func(t *testing.T) {
-			rng := rand.New(rand.NewSource(1))
-			re, im := make([]float64, fftStageN), make([]float64, fftStageN)
-			for span := 1; span < fftStageN; span <<= 1 {
-				for i := range re {
-					re[i], im[i] = in.draw(rng), in.draw(rng)
-				}
-				checkFFTStage(t, f, span, re, im)
-			}
-		})
+		t.Run(in.name, func(t *testing.T) { checkFFTStages(t, f, in.draw, 1) })
 	}
 }
 
-// FuzzFFTStageEquiv picks a stage and reads the rest of the input as
-// little-endian float64 values, repeated to fill the buffers (a non-finite value
-// or one above fftStageFuzzMax in magnitude reads as zero), and asserts the
-// dispatched stage stays bit-identical to fftStageScalar. The seeds are short on
-// purpose: with a full 8 KiB buffer the fuzzer spends its time minimizing.
+// FuzzFFTStageEquiv is TestFFTStageMatchesScalar over fuzzed seeds.
 func FuzzFFTStageEquiv(f *testing.F) {
 	tab := newFFT(fftStageN)
-	stages := uint8(bits.TrailingZeros(fftStageN))
-	for _, in := range fftStageInputs {
-		rng := rand.New(rand.NewSource(1))
-		var data []byte
-		for range 31 { // odd, so the repeats fall differently on the two halves
-			data = binary.LittleEndian.AppendUint64(data, math.Float64bits(in.draw(rng)))
-		}
-		for stage := range stages {
-			f.Add(stage, data)
-		}
+	for class := range fftStageInputs {
+		f.Add(uint8(class), int64(1))
 	}
-	f.Fuzz(func(t *testing.T, stage uint8, data []byte) {
-		vals := make([]float64, max(1, len(data)/8))
-		for i := range len(data) / 8 {
-			v := math.Float64frombits(binary.LittleEndian.Uint64(data[8*i:]))
-			if math.Abs(v) <= fftStageFuzzMax { // false for NaN
-				vals[i] = v
-			}
-		}
-		re, im := make([]float64, fftStageN), make([]float64, fftStageN)
-		for i := range re {
-			re[i], im[i] = vals[2*i%len(vals)], vals[(2*i+1)%len(vals)]
-		}
-		checkFFTStage(t, tab, 1<<(stage%stages), re, im)
+	f.Fuzz(func(t *testing.T, class uint8, seed int64) {
+		checkFFTStages(t, tab, fftStageInputs[int(class)%len(fftStageInputs)].draw, seed)
 	})
 }

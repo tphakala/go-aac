@@ -60,12 +60,9 @@ func New(n int, scale float64) *MDCT {
 // the capacity for it fails here rather than part-way through, leaving dst half
 // written.
 //
-// The body follows ff_tx_mdct_fwd (tx_template.c:1273-1310 @ d09d5afc3a) loop
-// by loop. The first loop writes each folded point to its reordered index
-// (z[sub_map[i]] in the C, "Folding and pre-reindexing"). The permutation itself
-// differs, because it belongs to the FFT: split-radix order in the C,
-// bit-reversed order here. The scratch and twiddle slices are held in locals,
-// which spares a reload through m on every element.
+// The body follows ff_tx_mdct_fwd (tx_template.c:1273-1310 @ d09d5afc3a) loop by
+// loop, with this FFT's rev in place of the C's sub_map. The scratch and twiddle
+// slices are held in locals, which spares a reload through m on every element.
 func (m *MDCT) Transform(dst, src []float32) {
 	n := m.n
 	dst = dst[:n]
