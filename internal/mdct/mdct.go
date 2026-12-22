@@ -27,12 +27,12 @@ type MDCT struct {
 //
 // n must be a positive power of two divisible by 4: the FFT's bit-reversal
 // assumes a power-of-two length and Transform's second loop steps over n/4
-// index pairs. An invalid n would not panic, it would quietly produce wrong
-// coefficients, so it is rejected here. AAC uses 1024 and 128.
+// index pairs. An invalid n is rejected here because not every one would panic
+// later: n = 2 would quietly leave dst as it was. AAC uses 1024 and 128.
 //
 // Transform writes through the per-instance scratch buffers, so an *MDCT must
 // not be shared across goroutines without external synchronization. The encoder
-// gives each channel its own.
+// owns one per transform size and runs its channels through it in turn.
 func New(n int, scale float64) *MDCT {
 	if n <= 0 || n%4 != 0 || n&(n-1) != 0 {
 		panic("mdct: n must be a positive power of two divisible by 4")
