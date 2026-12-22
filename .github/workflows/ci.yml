@@ -367,9 +367,11 @@ jobs:
         # a skip. Without it this job could silently degrade to the very bug it
         # closes. -count=1 because setup-go restores the Go test cache, and a
         # cached ok would otherwise satisfy the gate without running it. The
-        # default run gates every SIMD kernel byte-identical against the oracle
-        # (not merely transitively through the scalar), on the AVX2 path this
-        # runner provides, so the SIMD build cannot drift.
+        # default run puts the SIMD build itself through the oracle, on the AVX2
+        # path this runner provides, not only its scalar counterpart. The oracle
+        # cannot see bits that rounding or a tolerance hides from the comparison,
+        # as in the MDCT butterfly stage; that kernel's equivalence test, in the
+        # same run, gates them.
         # The noasm run gates the pure-Go scalar path against the same oracle.
         run: |
           GOAAC_FFMPEG="$HOME/ffmpeg-oracle/ffmpeg" \
@@ -379,8 +381,9 @@ jobs:
           GOAAC_REQUIRE_ORACLE=1 \
             go test -count=1 -tags noasm ./...
           # The third build state: SIMD compiled IN, but selected OFF at
-          # runtime. This is what a pre-AVX2 amd64 host runs, and neither pass
-          # above reaches it. The default pass takes the vectorised path, and
+          # runtime. This is the fallback of a host without the vector
+          # extensions a kernel needs, and neither pass above reaches it. The
+          # default pass takes the vectorised path, and
           # -tags noasm compiles the dispatch out entirely and links no simd
           # code, so it exercises this package's own scalar files rather than
           # the fallback loops inside the simd dependency that such a host would
