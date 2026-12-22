@@ -24,10 +24,10 @@
 // parallel.
 //
 // By default the hot kernels are SIMD versions: the NMR trellis and its node
-// cost, AbsPow34, QuantizeBands and the psychoacoustic high-pass filter are
-// backed by github.com/tphakala/simd, which picks the widest path the CPU
-// supports and falls back to pure Go, and the band cost is Go assembly in this
-// module.
+// cost, AbsPow34, QuantizeBands, the psychoacoustic high-pass filter and the
+// MDCT butterfly stage are backed by github.com/tphakala/simd, which picks the
+// widest path the CPU supports and falls back to pure Go, and the band cost is
+// Go assembly in this module.
 // Building with -tags noasm swaps in their scalar counterparts and links no
 // simd code. The output is byte-identical either way,
 // so the choice only affects speed, and SIMDEnabled reports which set a binary

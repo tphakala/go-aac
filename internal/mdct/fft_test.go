@@ -33,10 +33,15 @@ func TestFFTMatchesNaiveDFT(t *testing.T) {
 		}
 		wr, wi := naiveDFT(re, im)
 		f := newFFT(n)
-		f.transform(re, im)
+		// transform takes its input in bit-reversed order.
+		bre, bim := make([]float64, n), make([]float64, n)
+		for i, r := range f.rev {
+			bre[r], bim[r] = re[i], im[i]
+		}
+		f.transform(bre, bim)
 		for k := range n {
-			if math.Abs(re[k]-wr[k]) > 1e-9 || math.Abs(im[k]-wi[k]) > 1e-9 {
-				t.Fatalf("n=%d k=%d: got (%g,%g) want (%g,%g)", n, k, re[k], im[k], wr[k], wi[k])
+			if math.Abs(bre[k]-wr[k]) > 1e-9 || math.Abs(bim[k]-wi[k]) > 1e-9 {
+				t.Fatalf("n=%d k=%d: got (%g,%g) want (%g,%g)", n, k, bre[k], bim[k], wr[k], wi[k])
 			}
 		}
 	}
