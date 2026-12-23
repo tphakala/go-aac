@@ -167,38 +167,6 @@ func (c *Coder) nmrSolve(st *NMRState, blo, bnc []int, step int,
 	return lam
 }
 
-// nmrBandCurve builds one coded band's (dist/threshold, bits) cost curve
-// for candidates sf = lo + o*step, stopping when the band would drop
-// (cb <= 0). Returns the candidate count. Mirrors
-// aaccoder_nmr.h:nmr_band_curve @ d09d5afc3a.
-func (c *Coder) nmrBandCurve(sce *SingleChannelElement, w, g, start, lo,
-	step, maxn int, invthr, maxval float32, ndRow *[NMRNCand]float32,
-	nbRow *[NMRNCand]int32) int {
-	ncand := 0
-	size := int(sce.ICS.SwbSizes[g])
-	for o := 0; o < maxn && lo+o*step <= ScaleMaxPos; o++ {
-		sf := lo + o*step
-		btot := 0
-		cb := FindMinBook(maxval, sf)
-		var dist float32
-		if cb <= 0 {
-			break
-		}
-		for w2 := range sce.ICS.GroupLen[w] {
-			bb := 0
-			dist += c.quantizeBandCostCached(w+w2, g,
-				sce.Coeffs[start+w2*128:start+w2*128+size],
-				c.scoefs[start+w2*128:start+w2*128+size],
-				sf, cb, 1.0, fmath.Inf32(), &bb, nil, 0)
-			btot += bb
-		}
-		ndRow[ncand] = (dist - float32(btot)) * invthr
-		nbRow[ncand] = int32(btot)
-		ncand++
-	}
-	return ncand
-}
-
 // nmrBail leaves a fully consistent all-zero state when nothing in the
 // channel is codeable, keeping pre-decided intensity signalling. Mirrors
 // the bail label of search_for_quantizers_nmr @ d09d5afc3a.
@@ -390,7 +358,6 @@ func (c *Coder) SearchForQuantizersNMR(in *NMRInput, st *NMRState,
 	}
 
 	dsp.AbsPow34(c.scoefs[:], sce.Coeffs[:])
-	c.CacheInit()
 
 	// finest codeable scalefactor and max value per band
 	for w := 0; w < sce.ICS.NumWindows; w += sce.ICS.GroupLen[w] {

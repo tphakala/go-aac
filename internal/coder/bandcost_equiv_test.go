@@ -14,7 +14,6 @@ import (
 	"testing"
 
 	"github.com/tphakala/go-aac/internal/fmath"
-	"github.com/tphakala/go-aac/internal/tables"
 )
 
 // bandCostRounding returns the rounding mode of a test case.
@@ -23,27 +22,6 @@ func bandCostRounding(roundToZero bool) float32 {
 		return RoundToZero
 	}
 	return RoundStandard
-}
-
-// fillBandCostInput fills in with a seeded spectrum that covers every branch
-// of the band-cost loop: exact zeros and negative zeros (no sign bit), small
-// values (low codebook indices), and values up to 1e4 times the band scale,
-// which push codebook 11 into escapes and past clippedEscape at the low
-// scalefactors.
-func fillBandCostInput(in []float32, rng *rand.Rand) {
-	scale := float32(math.Pow(10, float64(rng.Intn(9))-2))
-	for i := range in {
-		v := float32(rng.NormFloat64()) * scale
-		switch rng.Intn(12) {
-		case 0:
-			v = 0
-		case 1:
-			v = float32(math.Copysign(0, -1))
-		case 2:
-			v *= 1e4
-		}
-		in[i] = v
-	}
 }
 
 // checkBandCost runs quantizeAndEncodeBandCost as dispatched (bandCostAsm where
@@ -136,31 +114,9 @@ func TestBandCostKernelEscapeBoundaries(t *testing.T) {
 	var c Coder
 	in := make([]float32, 16)
 	for scaleIdx := 60; scaleIdx <= ScaleMaxPos; scaleIdx += 7 {
-		// iq and clippedEscape repeat quantizeAndEncodeBandCost's own
-		// expressions (quantize.go: iq := tables.Pow2SF[...], clippedEscape :=
-		// 165140.0 * iq); keep them in step.
-		iq := tables.Pow2SF[tables.PowSF2Zero+scaleIdx-ScaleOnePos+ScaleDiv512]
-		clipped := float32(165140.0 * iq)
+		clipped, escapes := escapeBoundaries(t, scaleIdx)
 		below := math.Nextafter32(clipped, 0)
 		above := math.Nextafter32(clipped, fmath.Inf32())
-		// Magnitudes whose escape index lands on 8190 and 8191 (the table
-		// entries the loop dequantizes) and on 8192 (a=165135 in the scaled
-		// domain, inside [8191.5946^(4/3), 165140) so it stays below
-		// clippedEscape yet quantizes past the 8191 clamp with standard
-		// rounding). Indices above 8192 are unreachable below clippedEscape.
-		escapes := []float32{
-			tables.Pow43[8190] * iq,
-			tables.Pow43[8191] * iq,
-			165135 * iq,
-			165129.6 * iq,
-		}
-		// Fail loudly if the magnitudes stop landing where this comment says.
-		qs := tables.Pow2SF[tables.PowSF2Zero-scaleIdx+ScaleOnePos-ScaleDiv512]
-		for i, want := range []int{8190, 8191, 8192, 8192} {
-			if got := quant(escapes[i], qs, RoundStandard); got != want || escapes[i] >= clipped {
-				t.Fatalf("sf %d: escapes[%d] quantizes to %d (clipped %v), want %d below clippedEscape", scaleIdx, i, got, escapes[i] >= clipped, want)
-			}
-		}
 		for i := range in {
 			var v float32
 			switch i % 4 {

@@ -15,11 +15,12 @@ import (
 	"github.com/tphakala/simd/cpu"
 )
 
-// TestKernelsAvailable asserts the availability flags bandCostKernelOK and
-// nmrTrellisKernelOK are set wherever a kernel is compiled in and the CPU has it
-// (AVX2 on amd64, with POPCNT for the band cost, NEON on arm64, never under
-// SIMD_DISABLE). It checks the flags only. TestNMRTrellisFwdRunsKernel checks
-// that nmrTrellisFwd reaches its kernel; nothing observes that for
+// TestKernelsAvailable asserts the availability flags bandCostKernelOK,
+// nmrTrellisKernelOK and curveKernelOK are set wherever a kernel is compiled in
+// and the CPU has it (AVX2 on amd64, with POPCNT for the band cost, NEON on
+// arm64, never under SIMD_DISABLE). It checks the flags only.
+// TestNMRTrellisFwdRunsKernel and TestNMRBandCurveRunsKernels check that the
+// trellis step and the curves reach their kernels; nothing observes that for
 // quantizeAndEncodeBandCost: the kernels are bit-identical to the scalar loops,
 // so every equivalence and golden test also passes when a dispatch condition is
 // never true.
@@ -31,6 +32,9 @@ func TestKernelsAvailable(t *testing.T) {
 	}
 	if want := avx2 || neon; nmrTrellisKernelOK != want {
 		t.Errorf("nmrTrellisKernelOK = %v, want %v (GOARCH %s)", nmrTrellisKernelOK, want, runtime.GOARCH)
+	}
+	if want := avx2 || neon; curveKernelOK != want {
+		t.Errorf("curveKernelOK = %v, want %v (GOARCH %s)", curveKernelOK, want, runtime.GOARCH)
 	}
 }
 
@@ -47,6 +51,30 @@ func TestNMRTrellisFwdRunsKernel(t *testing.T) {
 		s.trans.window(s.trans.windowStart(0)), 1, 1, 1)
 	if ran := s.best[1][1] != nmrPoison; ran != nmrTrellisKernelOK {
 		t.Fatalf("kernel ran = %v, want %v", ran, nmrTrellisKernelOK)
+	}
+}
+
+// TestNMRBandCurveRunsKernels does the same for the pair and quad kernels of the
+// curves: a block of one candidate writes the cost of a whole vector.
+func TestNMRBandCurveRunsKernels(t *testing.T) {
+	for name, magnitude := range map[string]float32{"pairs": 5, "quads": 1} {
+		var c Coder
+		sce := &SingleChannelElement{}
+		sce.ICS.SwbSizes = []uint8{4}
+		sce.ICS.GroupLen[0] = 1
+		const sf = ScaleOnePos - ScaleDiv512 // quantizer step 1
+		for i := range 4 {
+			sce.Coeffs[i], c.scoefs[i] = magnitude, magnitude
+		}
+		c.curve.cost[1] = nmrPoison
+		var nd [NMRNCand]float32
+		var nb [NMRNCand]int32
+		if n := c.nmrBandCurve(sce, 0, 0, 0, sf, nmrStep, 1, 1, magnitude, &nd, &nb); n != 1 {
+			t.Fatalf("%s: %d candidates, want 1", name, n)
+		}
+		if ran := c.curve.cost[1] != nmrPoison; ran != curveKernelOK {
+			t.Errorf("%s: kernel ran = %v, want %v", name, ran, curveKernelOK)
+		}
 	}
 }
 
@@ -75,12 +103,15 @@ func checkVexOnly(t *testing.T, file string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	xmm := regexp.MustCompile(`\bX\d+\b`)
+	xmm := regexp.MustCompile(`\bX(\d+|[A-Z])\b`) // XD and the like are macro parameters
 	lineNo := 0
 	for line := range strings.Lines(string(src)) {
 		lineNo++
 		if j := strings.Index(line, "//"); j >= 0 {
 			line = line[:j]
+		}
+		if strings.HasPrefix(line, "#define") {
+			continue
 		}
 		for ins := range strings.SplitSeq(line, ";") {
 			fields := strings.Fields(ins)
@@ -88,6 +119,9 @@ func checkVexOnly(t *testing.T, file string) {
 				fields = fields[1:]
 			}
 			if len(fields) < 2 || !xmm.MatchString(ins) || strings.HasPrefix(fields[0], "V") {
+				continue
+			}
+			if strings.Contains(fields[0], "(") { // a macro, whose own lines are checked
 				continue
 			}
 			t.Errorf("%s:%d: non-VEX instruction on an XMM register: %s", file, lineNo, strings.TrimSpace(ins))

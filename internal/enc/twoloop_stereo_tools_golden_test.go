@@ -193,7 +193,7 @@ func TestTwoLoopStereoToolsAgainstC(t *testing.T) {
 	}
 	f := &tlstReader{buf: raw}
 	lcg := tlsLCG(0x9e3779b9)
-	var cd coder.Coder
+	cd := coder.Coder{Cache: new(coder.BandCostCache)}
 
 	for ci := range stereoToolsCases {
 		tc := &stereoToolsCases[ci]

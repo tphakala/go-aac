@@ -11,8 +11,9 @@ import (
 )
 
 // BenchmarkQuantizeBandCost measures quantizeBandCost, which drives
-// quantizeAndEncodeBandCost, the hottest function in the encoder, in its
-// search configuration (scaled precomputed, resBits and energy non-nil).
+// quantizeAndEncodeBandCost, the hottest function of the twoloop and fast
+// searches, in its search configuration (scaled precomputed, resBits and energy
+// non-nil).
 // Coefficients use the same deterministic LCG and per-codebook amplitude table
 // as TestQuantizeAndEncodeBandMatchesC in quantize_golden_test.go, so the
 // rate-distortion search runs its full cost instead of hitting a trivial early

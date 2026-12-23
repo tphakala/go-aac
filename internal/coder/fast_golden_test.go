@@ -40,7 +40,7 @@ func newTonalSCE(t *testing.T) (*SingleChannelElement, *[128]PsyBand) {
 
 func TestSearchForQuantizersFastMatchesC(t *testing.T) {
 	sce, psy := newTonalSCE(t)
-	var c Coder
+	c := Coder{Cache: new(BandCostCache)}
 	c.SearchForQuantizersFast(128000, 44100, 1, sce, psy, 120.0)
 
 	wantSf := loadI32(t, "fast_sf.i32")

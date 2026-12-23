@@ -53,9 +53,8 @@ func TestEncodeSteadyStateAllocs(t *testing.T) {
 }
 
 // TestEncodeInterleavedReuseAllocs guards the sync.Pool path: repeated
-// same-shape one-shot encodes must reuse the pooled encoder's large state
-// (about 650 KiB) and now the psychoacoustic context too (issue #41). A warmed
-// pool is allocation-free in a normal build, so the bound is exactly 0 there.
+// same-shape one-shot encodes must reuse the pooled encoder's large state and
+// now the psychoacoustic context too (issue #41). A warmed pool is allocation-free in a normal build, so the bound is exactly 0 there.
 // Under `go test -race` the detector instruments sync.Pool and turns the count
 // into scheduler/GC noise (single digits in isolation, up to the low teens
 // under full-suite race load), so the numeric bound is not asserted in the race
@@ -80,7 +79,7 @@ func TestEncodeInterleavedReuseAllocs(t *testing.T) {
 	// in a normal build (warmed pool + reused psy context allocate nothing), and
 	// a negative sentinel under -race, where sync.Pool instrumentation makes the
 	// count noise and the bound is left unenforced. Either way a dropped pool
-	// re-allocates the ~650 KiB workspace and costs hundreds of allocs, which the
+	// re-allocates the whole workspace and costs hundreds of allocs, which the
 	// non-race gate catches at zero tolerance.
 	if encodeReuseMaxAllocs >= 0 && allocs > encodeReuseMaxAllocs {
 		t.Errorf("EncodeInterleaved allocates %.0f/op (want <= %d); pool or psy reuse regressed", allocs, encodeReuseMaxAllocs)

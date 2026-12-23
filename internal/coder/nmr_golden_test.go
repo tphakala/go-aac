@@ -204,7 +204,6 @@ func TestNMRBandCurveAgainstC(t *testing.T) {
 				t.Errorf("amp %v g %d: esum = %v, want %v (diff %g)", amp, g, esum, want, float64(esum-want))
 			}
 			for _, step := range [2]int{8, 1} {
-				c.CacheInit()
 				ncand := c.nmrBandCurve(&sce, 0, g, start, lo, step, NMRNCand,
 					invthr, maxval, &ndRow, &nbRow)
 				checkCurve(t, fx, ncand, lo, invthr, maxval, &ndRow, &nbRow)
@@ -234,7 +233,6 @@ func TestNMRBandCurveAgainstC(t *testing.T) {
 		maxval := FindMaxVal(3, int(ssce.ICS.SwbSizes[g]), c.scoefs[start:])
 		lo := clip(int(Coef2MinSF(maxval)), 0, ScaleMaxPos)
 		invthr := float32(1.0) / 3.7
-		c.CacheInit()
 		ncand := c.nmrBandCurve(&ssce, w, g, start, lo, 1, NMRNCand,
 			invthr, maxval, &ndRow, &nbRow)
 		checkCurve(t, fx, ncand, lo, invthr, maxval, &ndRow, &nbRow)

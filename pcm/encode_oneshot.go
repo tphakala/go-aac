@@ -14,11 +14,10 @@ import (
 var errNilContext = errors.New("go-aac/pcm: nil context")
 
 // encoderPool recycles Encoders for the one-shot helpers so back-to-back
-// calls reuse the large internal state (the low-level encoder
-// is about 650 KiB) instead of re-allocating it. Every Get is paired with
-// a Reset before any encoding, so a recycled encoder never carries state
-// from a prior call. Mirrors go-flac pcm.EncodeInterleaved and go-opus
-// oggopus.EncodeInterleaved.
+// calls reuse the large internal state instead of re-allocating it. Every Get
+// is paired with a Reset before any encoding, so a recycled encoder never
+// carries state from a prior call. Mirrors go-flac pcm.EncodeInterleaved and
+// go-opus oggopus.EncodeInterleaved.
 var encoderPool = sync.Pool{New: func() any { return new(Encoder) }}
 
 // EncodeInterleaved encodes a complete interleaved little-endian PCM

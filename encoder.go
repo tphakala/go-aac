@@ -44,9 +44,10 @@ const DefaultBitrate = 200_000
 // upstream's default at the pinned commit. Mirrors enum AACCoder
 // (libavcodec/aacenc.h @ d09d5afc3a).
 //
-// The constants are not ordered by speed, because speed is content dependent:
-// CoderTwoLoop is faster than CoderNMR on broadband material but several times
-// slower on tonal material. See each constant for the measurements.
+// The constants are not ordered by speed. Where the SIMD kernels run, CoderNMR
+// is faster than CoderTwoLoop, and CoderFast is the fastest on broadband
+// material but several times slower than CoderNMR on tonal material. See each
+// constant for the measurements.
 //
 // The coders also code to different bandwidths when Cutoff is 0, and neither
 // is consistently the wider one. CoderNMR takes FFmpeg's tuned
@@ -86,18 +87,18 @@ const (
 	// encoders.texi does not mention the nmr option at all), and anmr is a
 	// different coder from the nmr trellis ported here.
 	CoderNMR Coder = iota
-	// CoderTwoLoop is the ISO 13818-7 Appendix C two-loop search. It is
-	// faster than CoderNMR on broadband material but several times slower
-	// on tonal material, where the rate and distortion loops fight each
-	// other and the search runs its full iteration budget every frame.
-	// Encoding 20 s of 48 kHz mono at the default bitrate took 244 ms
-	// against CoderNMR's 314 ms on broadband noise, but 1262 ms against
-	// 336 ms on a 1400 Hz tone.
+	// CoderTwoLoop is the ISO 13818-7 Appendix C two-loop search. Where the
+	// SIMD kernels run it is slower than CoderNMR, most of all on tonal
+	// material, where the rate and distortion loops fight each other and
+	// the search runs its full iteration budget every frame. Encoding 20 s
+	// of 48 kHz mono at the default bitrate on a Raspberry Pi 5 took 408 ms
+	// against CoderNMR's 198 ms on broadband noise, and 2430 ms against
+	// 205 ms on a 1400 Hz tone.
 	CoderTwoLoop
 	// CoderFast is the constrained two-loop heuristic, which skips the
-	// more expensive adjustments. It was the fastest of the three on both
-	// broadband and tonal material in the measurements above (126 ms and
-	// 640 ms respectively).
+	// more expensive adjustments. In the measurements above it was the
+	// fastest of the three on broadband noise (122 ms) and slower than
+	// CoderNMR on the tone (711 ms).
 	CoderFast
 )
 
@@ -243,8 +244,10 @@ func NewEncoder(cfg EncoderConfig) (*Encoder, error) {
 }
 
 // Reset re-arms the encoder for a new, independent stream with cfg,
-// reusing all internal buffers (the encoder state is about 650 KiB, so
-// pooled reuse matters; this is what backs pcm.EncodeInterleaved).
+// reusing all internal buffers; this is what backs pcm.EncodeInterleaved. The
+// encoder state is about 430 KiB, or 750 KiB with the twoloop and fast coders,
+// so pooled reuse matters. An encoder that has run both kinds keeps the buffers
+// of both, about 950 KiB.
 // Encoding after Reset produces the same bytes as a fresh NewEncoder. On
 // error the encoder must not be used.
 func (e *Encoder) Reset(cfg EncoderConfig) error {

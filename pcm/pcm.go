@@ -38,11 +38,12 @@ type Config struct {
 	// aac.CoderNMR, the noise-to-mask-ratio scalefactor trellis and
 	// upstream's default at the pin.
 	//
-	// The alternatives are not simply "faster and cheaper": aac.CoderFast
-	// is the fastest on any material, but aac.CoderTwoLoop is faster than
-	// aac.CoderNMR only on broadband material and is several times slower
-	// on tonal material. The coders also code to slightly different
-	// bandwidths when Cutoff is 0. See aac.Coder for the measurements.
+	// The alternatives are not simply "faster and cheaper". Where the SIMD
+	// kernels run, aac.CoderFast is faster than aac.CoderNMR on broadband
+	// material but several times slower on tonal material, and
+	// aac.CoderTwoLoop is slower on both. The coders also code to slightly
+	// different bandwidths when Cutoff is 0. See aac.Coder for the
+	// measurements.
 	Coder aac.Coder
 }
 

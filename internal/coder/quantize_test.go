@@ -34,3 +34,45 @@ func TestQuantizeAndEncodeBandWritesWholeBand(t *testing.T) {
 		}
 	}
 }
+
+// TestBandCostCacheOutlivesCoder hands the memo of one Coder to a second, zero one, as
+// enc.Encoder.Reset does. The stamp has to come with it: a stamp that started over would serve the
+// first one's entries.
+func TestBandCostCacheOutlivesCoder(t *testing.T) {
+	var costs [2]float32
+	m := new(BandCostCache)
+	for i, in := range [2][]float32{{400, -300, 200, 100}, {4, -3, 2, 1}} {
+		c := Coder{Cache: m}
+		c.CacheInit()
+		costs[i] = c.quantizeBandCostCached(0, 0, in, nil, 120, EscBT, 1, fmath.Inf32(), nil, nil, 0)
+	}
+	if costs[0] == costs[1] {
+		t.Errorf("the second Coder got cost %v of the first one's search", costs[1])
+	}
+}
+
+// TestBandCostCacheWrap requires entries to be recomputed after the 16-bit generation counter has
+// gone all the way round, when it comes back to the stamp they carry. A cleared entry has stamp 0
+// and codebook 0, so it must not match a search with codebook 0 either.
+func TestBandCostCacheWrap(t *testing.T) {
+	c := Coder{Cache: new(BandCostCache)}
+	cost := func(w int, in []float32) float32 {
+		return c.quantizeBandCostCached(w, 0, in, nil, 120, EscBT, 1, fmath.Inf32(), nil, nil, 0)
+	}
+	c.CacheInit()
+	loud, quiet := []float32{400, -300, 200, 100}, []float32{4, -3, 2, 1}
+	stale := cost(0, loud)
+	cost(1, loud)
+	for range 1<<16 - 1 {
+		c.CacheInit()
+	}
+	if got := c.quantizeBandCostCached(2, 0, quiet, nil, 120, 0, 1, fmath.Inf32(), nil, nil, 0); got != 30 {
+		t.Errorf("codebook 0 after the wrap: cost %v, want the band energy 30", got)
+	}
+	for w := range 2 { // 65535 searches later, and one more in case 0 is a stamp too
+		if got := cost(w, quiet); got == stale {
+			t.Errorf("window %d: cost %v is from 1<<16 searches ago", w, got)
+		}
+		c.CacheInit()
+	}
+}
