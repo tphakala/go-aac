@@ -3,9 +3,10 @@ package aac
 
 import (
 	"bytes"
-	"encoding/binary"
 	"errors"
+	"fmt"
 	"math"
+	"math/cmplx"
 	"math/rand"
 	"testing"
 )
@@ -295,13 +296,12 @@ func TestZeroValueEncoderPanicFree(t *testing.T) {
 }
 
 // TestEncodeNearSilentChannel encodes stereo with white noise on one channel and
-// next to nothing on the other. The energy ratio between the channels sets the
-// scalefactors of the intensity bands, and both cases used to index the
-// dequantizer tables out of range and panic: a quiet left channel gives very low
-// scalefactors, and a quiet enough right channel overflows the ratio, which on
-// amd64 came out as the lowest scalefactor, the largest gain, instead of the
-// highest. The quiet channel must also decode as silence.
+// next to nothing on the other. Intensity stereo cannot carry such a pair: the
+// noise channel lost its treble at 128 kbps, and above the intensity rate mid/side
+// put that treble into the quiet channel instead (issue #145). The level ratio
+// also used to index the dequantizer tables out of range and panic.
 func TestEncodeNearSilentChannel(t *testing.T) {
+	const frames = 24
 	for _, tc := range []struct {
 		name  string
 		quiet int // index of the nearly silent channel
@@ -317,20 +317,60 @@ func TestEncodeNearSilentChannel(t *testing.T) {
 			return 1e-22 * noise // the tail of a filter or a fade in float32
 		}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			rng := rand.New(rand.NewSource(1))
-			sig := [][]float32{make([]float32, 8*FrameSize), make([]float32, 8*FrameSize)}
-			for i := range sig[0] {
-				sig[1-tc.quiet][i] = float32(0.2 * rng.NormFloat64())
-				sig[tc.quiet][i] = float32(tc.fill(i, rng.NormFloat64()))
-			}
-			aus, asc := encodeCollect(t, EncoderConfig{SampleRate: 48000, Channels: 2, Bitrate: 128000}, sig)
-			_, pcmS16, _ := decodeAll(t, asc, aus)
-			for i := 2 * tc.quiet; i < len(pcmS16); i += 4 {
-				if v := int16(binary.LittleEndian.Uint16(pcmS16[i:])); v < -1 || v > 1 {
-					t.Fatalf("the nearly silent channel decodes to %d at sample %d", v, i/4)
+		for _, bitrate := range []int{128000, 200000} {
+			t.Run(fmt.Sprintf("%s %d", tc.name, bitrate), func(t *testing.T) {
+				rng := rand.New(rand.NewSource(1))
+				sig := [][]float32{make([]float32, frames*FrameSize), make([]float32, frames*FrameSize)}
+				for i := range sig[0] {
+					sig[1-tc.quiet][i] = float32(0.2 * rng.NormFloat64())
+					sig[tc.quiet][i] = float32(tc.fill(i, rng.NormFloat64()))
 				}
-			}
-		})
+				aus, asc := encodeCollect(t, EncoderConfig{SampleRate: 48000, Channels: 2, Bitrate: bitrate}, sig)
+				_, pcmS16, _ := decodeAll(t, asc, aus)
+				src, dec := make([]float64, frames*FrameSize), make([]float64, frames*FrameSize)
+				for i := range src {
+					src[i] = 32768 * float64(sig[1-tc.quiet][i])
+				}
+				out := s16leToFloat(pcmS16)
+				for i := range len(out) / 2 {
+					if v := out[2*i+tc.quiet]; v < -1 || v > 1 {
+						t.Fatalf("the nearly silent channel decodes to %v at sample %d", v, i)
+					}
+					if n := i - EncoderDelay; n >= 0 && n < len(dec) {
+						dec[n] = out[2*i+1-tc.quiet]
+					}
+				}
+				// The first intensity band on its own, then the rest of the treble.
+				for _, b := range [][2]int{{6300, 6800}, {8000, 14000}} {
+					if d := bandDB(dec, b[0], b[1]) - bandDB(src, b[0], b[1]); math.Abs(d) > 2 {
+						t.Errorf("%d to %d Hz decodes at %.1f dB of its level", b[0], b[1], d)
+					}
+				}
+			})
+		}
 	}
+}
+
+// bandDB returns the level of x, sampled at 48 kHz, between two frequencies. It
+// leaves out the first frames, where the start of the noise is coded in short
+// windows and without intensity stereo.
+func bandDB(x []float64, from, to int) float64 {
+	const n = 512
+	var window [n]float64
+	var twiddle [n]complex128
+	for i := range n {
+		window[i] = 1 - math.Cos(2*math.Pi*float64(i)/n)
+		twiddle[i] = cmplx.Rect(1, -2*math.Pi*float64(i)/n)
+	}
+	var sum float64
+	for o := 8 * n; o+n <= len(x); o += 4 * n {
+		for k := from * n / 48000; k <= to*n/48000; k++ {
+			var c complex128
+			for i, v := range x[o : o+n] {
+				c += complex(v*window[i], 0) * twiddle[k*i%n]
+			}
+			sum += real(c)*real(c) + imag(c)*imag(c)
+		}
+	}
+	return 10 * math.Log10(sum)
 }

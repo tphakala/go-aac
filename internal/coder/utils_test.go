@@ -32,15 +32,18 @@ func TestSpecialBandScalefactorsSaturate(t *testing.T) {
 		t.Errorf("scalefactors %v, want %v", got, want)
 	}
 
-	// A NaN has no right scalefactor, but it must not leave the range either.
+	// A NaN has no right scalefactor, but int(NaN) depends on the architecture and
+	// the scalefactors must not. The position moves by at most 60 per band.
 	for g := range want {
 		sce.IsEner[g], sce.PnsEner[g] = fmath.NaN32(), fmath.NaN32()
 	}
+	want = [4]int{-60, -120, -155, -100}
 	SetSpecialBandScalefactors(sce)
-	for g, sf := range sce.SfIdx[:4] {
-		if sf < -155 || sf > 155 {
-			t.Errorf("band %d: scalefactor %d for a NaN energy", g, sf)
-		}
+	if got := [4]int(sce.SfIdx[:4]); got != want {
+		t.Errorf("scalefactors %v for NaN energies, want %v", got, want)
+	}
+	if pos := IntensityPosition(fmath.NaN32()); pos != -155 {
+		t.Errorf("IntensityPosition(NaN) = %d, want -155", pos)
 	}
 }
 
