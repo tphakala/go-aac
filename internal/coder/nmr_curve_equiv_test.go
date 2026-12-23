@@ -231,8 +231,8 @@ func TestNMRBandCurveShapes(t *testing.T) {
 }
 
 // TestNMRBandCurvePastIntRange requires every candidate, a cost of +Inf and no bits from a band
-// whose quantized values are past the range of int. The expected values are written out: the
-// reference quantizes the band maximum through FindMinBook.
+// whose quantized values are past the range of int. The expected values are written out, so they do
+// not depend on how the reference limits the same conversions.
 func TestNMRBandCurvePastIntRange(t *testing.T) {
 	const maxn = 12
 	for _, v := range []float32{1e25, 1e30} { // the second overflows AbsPow34 to +Inf as well

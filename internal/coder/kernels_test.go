@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/tphakala/go-aac/internal/fmath"
+	"github.com/tphakala/go-aac/internal/tables"
 	"github.com/tphakala/simd/cpu"
 )
 
@@ -19,11 +21,9 @@ import (
 // nmrTrellisKernelOK and curveKernelOK are set wherever a kernel is compiled in
 // and the CPU has it (AVX2 on amd64, with POPCNT for the band cost, NEON on
 // arm64, never under SIMD_DISABLE). It checks the flags only.
-// TestNMRTrellisFwdRunsKernel and TestNMRBandCurveRunsKernels check that the
-// trellis step and the curves reach their kernels; nothing observes that for
-// quantizeAndEncodeBandCost: the kernels are bit-identical to the scalar loops,
-// so every equivalence and golden test also passes when a dispatch condition is
-// never true.
+// The RunsKernel tests check that each dispatch reaches its kernel: the kernels
+// are bit-identical to the scalar loops, so every equivalence and golden test
+// also passes when a dispatch condition is never true.
 func TestKernelsAvailable(t *testing.T) {
 	avx2 := runtime.GOARCH == "amd64" && cpu.X86.AVX2
 	neon := runtime.GOARCH == "arm64" && cpu.ARM64.NEON
@@ -54,8 +54,31 @@ func TestNMRTrellisFwdRunsKernel(t *testing.T) {
 	}
 }
 
-// TestNMRBandCurveRunsKernels does the same for the pair and quad kernels of the
-// curves: a block of one candidate writes the cost of a whole vector.
+// TestBandCostRunsKernel tells the kernel from the scalar loop by a code length
+// table cut short: the loop checks its index against the length and panics, the
+// kernel reads on, inside the full table.
+func TestBandCostRunsKernel(t *testing.T) {
+	full := tables.SpectralBits[EscBT-1]
+	t.Cleanup(func() { tables.SpectralBits[EscBT-1] = full })
+	tables.SpectralBits[EscBT-1] = full[:1]
+	in := make([]float32, bandCostMinSize)
+	for i := range in {
+		in[i] = 10
+	}
+	var c Coder
+	var ran bool
+	func() {
+		defer func() { ran = recover() == nil }()
+		c.quantizeBandCost(in, nil, ScaleOnePos-ScaleDiv512, EscBT, 1, fmath.Inf32(), nil, nil)
+	}()
+	if ran != bandCostKernelOK {
+		t.Fatalf("kernel ran = %v, want %v", ran, bandCostKernelOK)
+	}
+}
+
+// TestNMRBandCurveRunsKernels tells the pair and quad kernels of the curves from
+// the scalar loops by the lanes past the last candidate: for a block of one
+// candidate a kernel still writes a whole vector of costs.
 func TestNMRBandCurveRunsKernels(t *testing.T) {
 	for name, magnitude := range map[string]float32{"pairs": 5, "quads": 1} {
 		var c Coder

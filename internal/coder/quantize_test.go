@@ -3,35 +3,55 @@
 package coder
 
 import (
-	"strconv"
 	"testing"
 
 	gbits "github.com/tphakala/go-aac/internal/bits"
+	"github.com/tphakala/go-aac/internal/dsp"
 	"github.com/tphakala/go-aac/internal/fmath"
 )
 
 // TestQuantizeAndEncodeBandWritesWholeBand pins that a band is written in full
-// at the largest coefficients and lambda the encoder allows (1e16 and 65536),
-// where its rate-distortion cost overflows float32 part way through. At the lower
-// scalefactor the quantized values also pass 1<<31, where every escape still has
-// to be the largest one; that takes a 64-bit int.
+// where its rate-distortion cost overflows float32 part way through. 9e15 is the
+// largest coefficient the encoder accepts, at two scalefactors; at the lower one
+// the quantized values pass 1<<31. The last two cases pass 1<<63 and MaxFloat32.
+// Every escape still has to be the largest one.
 func TestQuantizeAndEncodeBandWritesWholeBand(t *testing.T) {
 	in := make([]float32, 96)
-	for i := range in {
-		in[i] = 9e15
-	}
 	var c Coder
-	for _, scaleIdx := range []int{160, ScaleOnePos} {
-		if scaleIdx == ScaleOnePos && strconv.IntSize < 64 {
-			continue
+	for _, tc := range []struct {
+		coef     float32
+		scaleIdx int
+	}{{9e15, 160}, {9e15, ScaleOnePos}, {3e17, 0}, {fmath.MaxFloat32, ScaleOnePos}} {
+		for i := range in {
+			in[i] = tc.coef
 		}
+		scaleIdx := tc.scaleIdx
 		want := 0
 		c.quantizeBandCost(in, nil, scaleIdx, EscBT, 0, fmath.Inf32(), &want, nil)
 		pb := gbits.NewWriter(nil)
 		c.QuantizeAndEncodeBand(pb, in, scaleIdx, EscBT, 65536, false)
 		if pb.Count() != want {
-			t.Errorf("scalefactor %d: wrote %d bits of a %d-bit band", scaleIdx, pb.Count(), want)
+			t.Errorf("%v at scalefactor %d: wrote %d bits of a %d-bit band", tc.coef, scaleIdx, pb.Count(), want)
 		}
+	}
+}
+
+// TestFindMinBookLoud requires codebook 11 for every band above the other
+// codebooks' range, also where the quantized maximum passes 1<<31 (9e15 is the
+// largest coefficient the encoder accepts), 1<<63 or MaxFloat32.
+func TestFindMinBookLoud(t *testing.T) {
+	for _, tc := range []struct {
+		coef float32
+		sf   int
+	}{{9e15, 140}, {9e15, 0}, {3e17, 0}, {fmath.MaxFloat32, 0}, {fmath.MaxFloat32, ScaleMaxPos}} {
+		var maxval [1]float32
+		dsp.AbsPow34(maxval[:], []float32{tc.coef})
+		if cb := FindMinBook(maxval[0], tc.sf); cb != EscBT {
+			t.Errorf("%v at scalefactor %d: codebook %d, want %d", tc.coef, tc.sf, cb, EscBT)
+		}
+	}
+	if cb := FindMinBook(fmath.NaN32(), ScaleOnePos); cb != EscBT {
+		t.Errorf("NaN: codebook %d, want %d", cb, EscBT)
 	}
 }
 

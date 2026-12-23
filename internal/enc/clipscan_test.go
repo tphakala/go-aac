@@ -32,6 +32,26 @@ func TestClippingScanCoversWindow(t *testing.T) {
 	}
 }
 
+// TestClippingScanClears requires a quiet frame after a loud one to drop the
+// clipping flag and the attenuation.
+func TestClippingScanClears(t *testing.T) {
+	e, err := New(Config{SampleRate: 48000, Channels: 1, Bitrate: 128000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ics := &e.cpe.Ch[0].ICS
+	for _, peak := range []float32{0.99, 0} {
+		clip := peak > clipAvoidanceFactor
+		e.planarSamples[0][100] = peak
+		if err := e.analyzeWindowAndTransform(0, true); err != nil {
+			t.Fatal(err)
+		}
+		if ics.WindowClipping[0] != clip || (ics.ClipAvoidanceFactor < 1) != clip {
+			t.Fatalf("peak %v: clipping %v, factor %v", peak, ics.WindowClipping[0], ics.ClipAvoidanceFactor)
+		}
+	}
+}
+
 // TestClippingScanCoversShortWindows pins the range the scan reads for each of
 // the eight short windows: 256 samples from w*128. That is where the C looks
 // (aacenc.c:1091-1100 @ d09d5afc3a), although the windows themselves start 448

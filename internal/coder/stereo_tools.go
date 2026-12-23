@@ -65,6 +65,15 @@ func (c *Coder) isEncodingErr(cpe *ChannelElement, psy0, psy1 *[128]PsyBand,
 	if ener01 <= 0 || ener0 <= 0 {
 		return e
 	}
+	// Two channels that cancel but for a residue some 380 dB down give a scale of
+	// +Inf, and a NaN on every line that cancels exactly. The scalar band cost of the C
+	// indexes its tables with that. Its SIMD one does not, and gives an error of NaN: the
+	// phase is not taken, nor is the other one if this is the second.
+	scale2 := ener0 / ener01
+	if scale2 > fmath.MaxFloat32 {
+		e.err = fmath.NaN32()
+		return e
+	}
 
 	for w2 := range sce0.ICS.GroupLen[w] {
 		band0 := &psy0[(w+w2)*16+g]
@@ -76,7 +85,7 @@ func (c *Coder) isEncodingErr(cpe *ChannelElement, psy0, psy1 *[128]PsyBand,
 		size := int(sce0.ICS.SwbSizes[g])
 		base := start + (w+w2)*128
 		// the IS downmix scale is computed in double precision (C sqrt)
-		isScale := fmath.Sqrt64(float64(ener0 / ener01))
+		isScale := fmath.Sqrt64(float64(scale2))
 		for i := range size {
 			p := float32(float32(phase) * sce1.Coeffs[base+i]) // no cross-statement FMA
 			is[i] = float32(float64(sce0.Coeffs[base+i]+p) * isScale)
