@@ -95,8 +95,8 @@ still exits 0. Any other failed case fails the run, and so does this one if it
 starts to pass or fails for another reason. It is not a quality regression, and
 that configuration is not in the committed gate grid (64 and 192 kbps). The
 other cases in a run over both sample rates, 64 to 192 kbps and all three coders
-completed. Only this one input and configuration is known to reach the state;
-which real signals could reach it has not been characterised.
+completed. A 1 kHz tone after a click also reaches the state in twoloop, at 48 kHz
+and 128 kbps; which real signals could reach it has not been characterised.
 
 A clean full run needs an ffmpeg whose `aac` encoder has the `nmr` coder, such
 as the pinned build in [PROVENANCE.md](../PROVENANCE.md). Without it every nmr

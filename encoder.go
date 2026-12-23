@@ -296,11 +296,18 @@ func (e *Encoder) Reset(cfg EncoderConfig) error {
 //	    dst, err = e.EncodeFrame(dst, nil)
 //	}
 //
+// Finite samples outside [-1, 1] are accepted, but their level is not kept: a
+// frame that peaks above 0.95 is scaled down, by a factor that changes from frame
+// to frame, and can still decode clipped or with a burst where the level changes.
+// Scale integer samples to [-1, 1] before the call.
+//
 // Input containing NaN or Inf returns an error satisfying
 // errors.Is(err, ErrInvalidAudio) and appends nothing. The samples are
 // checked at ingest, so the error surfaces on the same call that carried
-// the bad samples. After ErrInvalidAudio the stream is unusable; Reset the
-// encoder.
+// the bad samples. Finite samples of about 4e8 and more, such as 32-bit integers
+// converted without scaling, can overflow the encoder's spectrum and return the
+// same error, on a later call. After ErrInvalidAudio the stream is unusable;
+// Reset the encoder.
 func (e *Encoder) EncodeFrame(dst []byte, samples [][]float32) ([]byte, error) {
 	if e.enc == nil {
 		return dst, ErrEncoderClosed // zero value or a failed Reset
