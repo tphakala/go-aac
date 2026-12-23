@@ -28,6 +28,7 @@ type archCase struct {
 	channels int
 	rate     int
 	bitrate  int
+	gain     float32 // scales the corpus input
 }
 
 // chLabel derives the corpus channel-layout label from the channel count, so a
@@ -106,26 +107,37 @@ func archCoderKind(c Coder) enc.CoderKind {
 // so they are worth pinning; the points between them are not. These three cells
 // are also, empirically, the gate for the Reset clamp itself: deleting the clamp
 // leaves the edge-config soak green and turns exactly these three red.
+//
+// The two cells with a gain cover input above full scale. At 2 the encoder
+// attenuates the clipping windows the way the C does, only in the bands below the
+// previous frame's MaxSfb. At 1<<24 the C never returns, and the encoder attenuates
+// the whole spectrum instead (encodeFrameOrAttenuate in internal/enc).
 func archCases() []archCase {
-	cases := make([]archCase, 0, len(testCoders)*8)
+	cases := make([]archCase, 0, len(testCoders)*10)
 	for _, c := range testCoders {
 		kind := archCoderKind(c.coder)
 		for _, br := range []int{32000, 96000, 128000, 192000, 1000000} {
-			cases = append(cases, archCase{c.name, kind, 2, 44100, br})
+			cases = append(cases, archCase{c.name, kind, 2, 44100, br, 1})
 		}
 		cases = append(cases,
-			archCase{c.name, kind, 1, 44100, 128000},
-			archCase{c.name, kind, 2, 48000, 128000},
-			archCase{c.name, kind, 1, 48000, 128000},
+			archCase{c.name, kind, 1, 44100, 128000, 1},
+			archCase{c.name, kind, 2, 48000, 128000, 1},
+			archCase{c.name, kind, 1, 48000, 128000, 1},
+			archCase{c.name, kind, 2, 48000, 128000, 2},
+			archCase{c.name, kind, 2, 48000, 128000, 1 << 24},
 		)
 	}
 	return cases
 }
 
 // archKey is the golden-map key and subtest name for a case:
-// "<coder>_<mono|stereo>_<rate>_<bitrate>".
+// "<coder>_<mono|stereo>_<rate>_<bitrate>", with "_x<gain>" for a scaled input.
 func archKey(c archCase) string {
-	return fmt.Sprintf("%s_%s_%d_%d", c.coder, c.chLabel(), c.rate, c.bitrate)
+	key := fmt.Sprintf("%s_%s_%d_%d", c.coder, c.chLabel(), c.rate, c.bitrate)
+	if c.gain != 1 {
+		key += fmt.Sprintf("_x%d", int(c.gain))
+	}
+	return key
 }
 
 // Channel seeds and click offsets for the castanets corpus. They live here, in
@@ -159,6 +171,18 @@ func castanetsChannels(chLabel string, rate, n int) [][]float32 {
 // and arm64 (raw float32 input hashes) before their goldens were pinned.
 func archCastanetsInput(chLabel string, rate int) [][]float32 {
 	return castanetsChannels(chLabel, rate, rate*6)
+}
+
+// input renders the case's castanets input at its gain, a power of two, so the
+// scaling is exact.
+func (c archCase) input() [][]float32 {
+	in := archCastanetsInput(c.chLabel(), c.rate)
+	for _, x := range in {
+		for i := range x {
+			x[i] *= c.gain
+		}
+	}
+	return in
 }
 
 // TestEncoderArchDeterminism is the end-to-end guard for issue #59: encoding a
@@ -224,6 +248,13 @@ func TestEncoderArchDeterminism(t *testing.T) {
 		"nmr_mono_48000_128000":     "643fa0d813b771f1d20a2d4510e9c1f4797ed5e59b54f5c19e90da42e559dc3c",
 		"twoloop_mono_48000_128000": "6bc86506d74dfd3700e5f4674717bcd5c58055f48c77a04a4dc2ea86950cc3fe",
 		"fast_mono_48000_128000":    "85d05c5af5a4c9626f0a52121aeae9d4511a9b02d329fc00334a1b05b417d5dc",
+		// Above full scale: attenuated as in the C, and past where the C returns.
+		"nmr_stereo_48000_128000_x2":            "5f92ee60ec02fa90f2053120594b4405e1976ffbbedda45d2e1f1c0485a6102f",
+		"twoloop_stereo_48000_128000_x2":        "6804ceb192e9dff600103b57735c6a7a0dda9fa94761df57ace478a806ca2eed",
+		"fast_stereo_48000_128000_x2":           "81fa8f13316e98b2952b4f13c5e75a1b468547a58d82bd474cb83733d8217bc4",
+		"nmr_stereo_48000_128000_x16777216":     "47cd43ea6f46c7f6182be11d56b17facdfcbb171521246e4f3da9e9a6d30fac8",
+		"twoloop_stereo_48000_128000_x16777216": "9484cf998ef00592b655a205640758c51e5875ad6289bf8e3b3b73bba7347ef6",
+		"fast_stereo_48000_128000_x16777216":    "89d2090487aa6fa42571041fad2d6e83249f52139523bca60c70b4ebca955d86",
 	}
 
 	cases := archCases()
@@ -240,7 +271,7 @@ func TestEncoderArchDeterminism(t *testing.T) {
 			}
 			stream := encodeADTSPlanar(t,
 				enc.Config{SampleRate: c.rate, Bitrate: c.bitrate, Channels: c.channels, Coder: c.kind},
-				archCastanetsInput(c.chLabel(), c.rate))
+				c.input())
 			sum := sha256.Sum256(stream)
 			got := hex.EncodeToString(sum[:])
 			if got != want {

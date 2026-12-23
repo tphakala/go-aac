@@ -38,9 +38,9 @@ const frameSize = 1024
 // (aacenc.c @ d09d5afc3a: 6144 bits per channel).
 const maxFrameBits = 6144
 
-// ErrInvalidAudio reports non-finite input samples, mirroring the C
-// encoder's 1e16 spectral coefficient guard (aacenc.c:1119-1124
-// @ d09d5afc3a).
+// ErrInvalidAudio reports input samples that are not finite, or so far above full
+// scale that a spectral coefficient reaches 1e16, mirroring the C encoder's guard
+// (aacenc.c:1119-1124 @ d09d5afc3a).
 var ErrInvalidAudio = errors.New("enc: input contains (near) NaN/Inf")
 
 // ErrRateControlStuck reports that the ABR rate loop can make no further
@@ -99,8 +99,15 @@ type Encoder struct {
 	// bitstream writer, where the C would call av_assert0 and abort(). The band
 	// iterators take callbacks that cannot return an error, so it is recorded
 	// here and surfaced by EncodeFrame instead of panicking in the caller's
-	// process. Cleared by Reset.
-	err           error
+	// process. Cleared by Reset, and by encodeFrameOrAttenuate before its second
+	// run.
+	err error
+	// clipWhole replaces avoidClipping, which scales only the bands the C reaches,
+	// by attenuateSpectrum. Set by encodeFrameOrAttenuate, cleared by Reset.
+	clipWhole bool
+	// peaks is the largest sample magnitude each channel's window of this frame
+	// reads, for attenuateSpectrum.
+	peaks         [2]float32
 	planarSamples [2][3 * frameSize]float32
 	cpe           coder.ChannelElement
 	windows       [2]psy.WindowInfo
@@ -356,7 +363,7 @@ func (e *Encoder) EncodeFrame(dst []byte, samples [][]float32) ([]byte, error) {
 		}
 	}
 
-	e.encodeFrameRateLoop(chans)
+	e.encodeFrameOrAttenuate(chans)
 
 	// An unachievable strict bitrate, or an invariant violation recorded by the
 	// bitstream writer, means the frame just built is garbage: surface it rather
@@ -513,6 +520,7 @@ func (e *Encoder) analyzeWindowAndTransform(ch int, flush bool) error {
 		ics.ClipAvoidanceFactor = 1.0
 	}
 
+	e.peaks[ch] = windowPeak(ics.WindowSequence[0], overlap)
 	e.applyWindowAndMDCT(ch)
 
 	// NaN/Inf guard (aacenc.c:1119-1124): the !(x < 1e16) form catches NaN.
@@ -522,8 +530,72 @@ func (e *Encoder) analyzeWindowAndTransform(ch int, flush bool) error {
 			return ErrInvalidAudio
 		}
 	}
-	e.avoidClipping(sce)
+	if e.clipWhole {
+		attenuateSpectrum(sce, e.peaks[ch])
+	} else {
+		e.avoidClipping(sce)
+	}
 	return nil
+}
+
+// encodeFrameOrAttenuate runs the rate loop, and runs it a second time with the
+// whole spectrum attenuated when a frame that peaks above clipAvoidanceFactor cannot
+// converge.
+//
+// This leaves the C on purpose. avoid_clipping scales only the bands below the
+// previous frame's max_sfb (none in the first frame), its scan misses the end of the
+// short windows, and a retry of the rate loop restores the spectrum from before the
+// scaling. Audio far above full scale then reaches the quantizer unscaled, and the C
+// retries forever. The second run starts only where the C never returns, so every
+// stream the C can encode is unchanged. clipWhole then stays set until Reset: the C
+// has no output for the rest of the stream either, and a later loud frame would
+// otherwise be scaled in part again.
+//
+// An error from an earlier frame stays: that frame is missing from the stream.
+func (e *Encoder) encodeFrameOrAttenuate(chans int) {
+	if e.err != nil {
+		return
+	}
+	lambda := e.lambda
+	var nmrLam [16]float32
+	var nmrLamRC float32
+	if e.cfg.Coder == CoderNMR {
+		nmrLam, nmrLamRC = e.nmr.Lam, e.nmr.LamRC
+	}
+	e.encodeFrameRateLoop(chans)
+	if e.clipWhole || !errors.Is(e.err, ErrRateControlStuck) {
+		return
+	}
+	attenuated := false
+	for ch := range chans {
+		attenuated = attenuateSpectrum(&e.cpe.Ch[ch], e.peaks[ch]) || attenuated
+	}
+	if !attenuated {
+		return
+	}
+	e.err = nil
+	e.clipWhole = true
+	// The failed passes drove lambda and the NMR servo to their limits.
+	e.lambda = lambda
+	if e.cfg.Coder == CoderNMR {
+		e.nmr.Lam, e.nmr.LamRC = nmrLam, nmrLamRC
+	}
+	e.encodeFrameRateLoop(chans)
+}
+
+// attenuateSpectrum scales the whole spectrum, and the copy of it that the retries
+// of the rate loop restore, by what brings peak, from windowPeak, down to
+// clipAvoidanceFactor. It reports whether peak was above it. It is not in the C, see
+// encodeFrameOrAttenuate.
+func attenuateSpectrum(sce *coder.SingleChannelElement, peak float32) bool {
+	if peak <= clipAvoidanceFactor {
+		return false
+	}
+	for i := range sce.PCoeffs {
+		sce.PCoeffs[i] *= clipAvoidanceFactor / peak
+	}
+	sce.Coeffs = sce.PCoeffs
+	return true
 }
 
 // encodeFrameRateLoop runs the do/while rate-control loop of
@@ -971,6 +1043,22 @@ func (e *Encoder) copyInputSamples(samples [][]float32) {
 	}
 }
 
+// windowPeak returns the largest magnitude of the samples that applyWindow reads for
+// the sequence. It takes them unwindowed: two overlapping frames then find the same
+// peak where a passage of one level ends, however little one of the windows lets
+// through, and their time aliases cancel. Where the level changes, the factors differ
+// and a burst can remain.
+func windowPeak(seq int, audio []float32) float32 {
+	from, to := 0, 2048
+	if seq == coder.EightShortSequence || seq == coder.LongStopSequence {
+		from = 448
+	}
+	if seq == coder.EightShortSequence || seq == coder.LongStartSequence {
+		to = 1600
+	}
+	return dsp.MaxAbs(audio[from:to])
+}
+
 // applyWindowAndMDCT windows planarSamples[ch][0:2048] with the sequence
 // selected by the window decision and transforms into sce.Coeffs (one
 // mdct1024 or eight mdct128), retaining the windowed time signal in
@@ -1037,8 +1125,9 @@ func pickWindow(kb int, k, s []float32) []float32 {
 	return s
 }
 
-// avoidClipping downscales the spectrum of near-clipping windows.
-// Mirrors aacenc.c:avoid_clipping (aacenc.c:928-943) @ d09d5afc3a.
+// avoidClipping downscales the spectrum of near-clipping windows, in the bands
+// below the previous frame's MaxSfb. Mirrors aacenc.c:avoid_clipping
+// (aacenc.c:928-943) @ d09d5afc3a.
 func (e *Encoder) avoidClipping(sce *coder.SingleChannelElement) {
 	ics := &sce.ICS
 	if ics.ClipAvoidanceFactor < 1.0 {

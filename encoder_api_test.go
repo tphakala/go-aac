@@ -8,6 +8,7 @@ import (
 	"math"
 	"math/cmplx"
 	"math/rand"
+	"slices"
 	"testing"
 )
 
@@ -373,4 +374,91 @@ func bandDB(x []float64, from, to int) float64 {
 		}
 	}
 	return 10 * math.Log10(sum)
+}
+
+// TestEncodeFarAboveFullScale encodes white noise at the level of 32-bit integers
+// converted without scaling, which used to end in "rate control cannot converge" at
+// the first coded frame. The encoder scales such frames down to full scale, so the
+// stream must decode to the level of the same noise at full scale, at the same rate.
+func TestEncodeFarAboveFullScale(t *testing.T) {
+	const frames, fullScale = 20, 0.95
+	for _, tc := range testCoders {
+		for ch := 1; ch <= 2; ch++ {
+			t.Run(tc.name+"_"+chLabelFor(ch), func(t *testing.T) {
+				rng := rand.New(rand.NewSource(1))
+				ref, loud := make([][]float32, ch), make([][]float32, ch)
+				for c := range ref {
+					ref[c] = make([]float32, frames*FrameSize)
+					loud[c] = make([]float32, frames*FrameSize)
+					for i := range ref[c] {
+						ref[c][i] = float32(fullScale * (2*rng.Float64() - 1))
+						loud[c][i] = ref[c][i] * (1 << 31)
+					}
+				}
+				cfg := EncoderConfig{SampleRate: 48000, Channels: ch, Bitrate: 128000, Coder: tc.coder}
+				encode := func(sig [][]float32) (rms []float64, size int) {
+					aus, asc := encodeCollect(t, cfg, sig)
+					for _, au := range aus {
+						size += len(au)
+					}
+					_, pcmS16, _ := decodeAll(t, asc, aus)
+					for f := range slices.Chunk(s16leToFloat(pcmS16), ch*FrameSize) {
+						var sum float64
+						for _, v := range f {
+							sum += v * v
+						}
+						rms = append(rms, math.Sqrt(sum/float64(len(f))))
+					}
+					return rms, size
+				}
+				wantRMS, wantSize := encode(ref)
+				gotRMS, gotSize := encode(loud)
+				if r := float64(gotSize) / float64(wantSize); r < 0.9 || r > 1.1 {
+					t.Errorf("%d bytes, %d at full scale", gotSize, wantSize)
+				}
+				for f := 1; f < len(wantRMS); f++ {
+					if d := 20 * math.Log10(gotRMS[f]/wantRMS[f]); !(math.Abs(d) < 1) {
+						t.Errorf("frame %d decodes %.1f dB from the level at full scale", f, d)
+					}
+				}
+			})
+		}
+	}
+}
+
+// TestEncodeFarAboveFullScaleEdges stops a loud tone and starts it again at positions
+// all over a frame. Two overlapping frames that hold different parts of the tone must
+// be scaled down alike, or their time aliases do not cancel and the silence next to
+// the tone decodes as a burst. The NMR coder scales every frame down here; the others
+// converge on some of these streams, which then are those of the C, bursts included.
+func TestEncodeFarAboveFullScaleEdges(t *testing.T) {
+	const frames, edge = 12, 256
+	level := func(x []float64) float64 {
+		sum := edge * 100.0 * 100.0 // -50 dBFS, below it a difference does not matter
+		for _, v := range x {
+			sum += v * v
+		}
+		return 10 * math.Log10(sum)
+	}
+	for pos := 0; pos < FrameSize; pos += 32 {
+		stop, start := 4*FrameSize+pos, 8*FrameSize+pos
+		decode := func(gain float64) []float64 {
+			sig := make([]float32, frames*FrameSize)
+			for i := range sig {
+				if i < stop || i >= start {
+					sig[i] = float32(gain * math.Sin(2*math.Pi*1000/48000*float64(i)))
+				}
+			}
+			aus, asc := encodeCollect(t, EncoderConfig{SampleRate: 48000, Channels: 1, Bitrate: 128000}, [][]float32{sig})
+			_, pcmS16, _ := decodeAll(t, asc, aus)
+			return s16leToFloat(pcmS16)[EncoderDelay:]
+		}
+		ref, loud := decode(0.95), decode(0.95*(1<<24))
+		if d := level(loud[stop:stop+edge]) - level(ref[stop:stop+edge]); d > 10 {
+			t.Errorf("stop at %d: the silence after it is %.1f dB louder than at full scale", pos, d)
+		}
+		if d := level(loud[start-edge:start]) - level(ref[start-edge:start]); d > 10 {
+			t.Errorf("start at %d: the silence before it is %.1f dB louder than at full scale", pos, d)
+		}
+	}
 }

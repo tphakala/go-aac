@@ -141,7 +141,7 @@ type SingleChannelElement struct {
 	CanPNS   [128]bool     // band is allowed to PNS (informative)
 	IsEner   [128]float32  // intensity stereo position
 	PnsEner  [128]float32  // noise energy values
-	PCoeffs  [1024]float32 // MDCT output, pristine
+	PCoeffs  [1024]float32 // MDCT output the rate loop restores Coeffs from
 	Coeffs   [1024]float32 // MDCT output, working copy
 	RetBuf   [2048]float32 // windowed time-domain copy (TNS input later)
 }
