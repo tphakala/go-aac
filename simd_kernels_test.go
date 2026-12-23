@@ -36,6 +36,7 @@ import (
 func TestSIMDEnabledMatchesKernels(t *testing.T) {
 	isSIMD := map[string]bool{
 		"internal/coder/bandcost_simd.go":      coder.BandCostIsSIMD,
+		"internal/coder/nmr_curve_simd.go":     coder.NMRCurveIsSIMD,
 		"internal/coder/nmr_trellis_simd.go":   coder.NMRTrellisIsSIMD,
 		"internal/dsp/abspow34_simd.go":        dsp.AbsPow34IsSIMD,
 		"internal/dsp/maxabs_simd.go":          dsp.MaxAbsIsSIMD,

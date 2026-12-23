@@ -34,8 +34,8 @@
 // # Reuse and one-shot encoding
 //
 // Encoder.Reset rebinds an existing encoder to a new sink and Config,
-// reusing all internal buffers (about 650 KiB), so a producer that encodes
-// many independent clips can pool encoders. EncodeInterleaved is the
+// reusing all internal buffers (see aac.Encoder.Reset for their size), so a
+// producer that encodes many independent clips can pool encoders. EncodeInterleaved is the
 // one-shot helper for a complete in-memory buffer; it draws from an
 // internal pool and is safe for concurrent use:
 //

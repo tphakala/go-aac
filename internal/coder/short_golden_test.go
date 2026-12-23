@@ -55,7 +55,7 @@ func newShortSCE(t *testing.T) (*SingleChannelElement, *[128]PsyBand) {
 
 func TestSearchForQuantizersFastShortMatchesC(t *testing.T) {
 	sce, psy := newShortSCE(t)
-	var c Coder
+	c := Coder{Cache: new(BandCostCache)}
 	c.SearchForQuantizersFast(128000, 44100, 1, sce, psy, 120.0)
 
 	wantSf := loadI32(t, "short_fast_sf.i32")
@@ -80,7 +80,7 @@ func TestSearchForQuantizersFastShortMatchesC(t *testing.T) {
 
 func TestGroupedTrellisAndSpectraMatchC(t *testing.T) {
 	sce, psy := newShortSCE(t)
-	var c Coder
+	c := Coder{Cache: new(BandCostCache)}
 	c.SearchForQuantizersFast(128000, 44100, 1, sce, psy, 120.0)
 
 	// adjust_frame_information, grouped subset (aacenc.c:503-531), exactly

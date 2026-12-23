@@ -143,8 +143,8 @@ func New(cfg Config) (*Encoder, error) {
 }
 
 // Reset re-arms the encoder for a new, independent stream with cfg, reusing
-// every retained heap allocation (MDCT contexts, psy context, NMR state,
-// bitstream buffer) so pooled encoders stay allocation-light. Encoding after
+// every retained heap allocation (MDCT contexts, psy context, NMR state, band-cost
+// memo, bitstream buffer) so pooled encoders stay allocation-light. Encoding after
 // Reset produces the same bytes as encoding with a fresh New(cfg) encoder. On
 // error the encoder must not be used.
 func (e *Encoder) Reset(cfg Config) error {
@@ -171,9 +171,10 @@ func (e *Encoder) Reset(cfg Config) error {
 		int(float64(maxFrameBits*cfg.Channels)/1024.0*float64(cfg.SampleRate)))
 
 	// Retain the reusable heap objects across the wipe. Zeroing the whole
-	// struct (about 650 KiB of inline arrays) is what guarantees a Reset
+	// struct (about 140 KiB of inline arrays) is what guarantees a Reset
 	// encoder is indistinguishable from a fresh one.
 	mdct1024, mdct128, nmr, pb, pbBuf, psyCtx := e.mdct1024, e.mdct128, e.nmr, e.pb, e.pbBuf, e.psy
+	cache := e.cd.Cache
 	*e = Encoder{
 		cfg:             cfg,
 		samplerateIndex: idx,
@@ -239,6 +240,12 @@ func (e *Encoder) Reset(cfg Config) error {
 		}
 	}
 	e.nmr = nmr
+	// The band-cost memo is retained the same way for the two coders that use it.
+	// It needs no scrub: its generation stamp carries on across streams.
+	if cfg.Coder != CoderNMR && cache == nil {
+		cache = new(coder.BandCostCache)
+	}
+	e.cd.Cache = cache
 	e.cd.RandomState = 0x1f2e3d4c // PNS LFSR seed (aacenc.c:1640)
 
 	// Psy model init (ff_psy_init call site, aacenc.c:1630-1638). The retained

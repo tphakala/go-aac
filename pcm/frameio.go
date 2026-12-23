@@ -57,7 +57,7 @@ type FrameEncoder struct {
 	// live stream. A zero value and a failed Reset are both unconfigured, and
 	// every method reports that rather than acting on a stale stream: after a
 	// rejected Reset the previous stream's aac.Encoder is still allocated (it
-	// is the 650 KiB the next Reset reuses), so enc != nil does not mean the
+	// is the state the next Reset reuses), so enc != nil does not mean the
 	// encoder is usable.
 	configured bool
 	flushed    bool
@@ -75,11 +75,11 @@ func NewFrameEncoder(cfg Config) (*FrameEncoder, error) {
 }
 
 // Reset rebinds the FrameEncoder to cfg so one encoder can encode many
-// independent streams without re-allocating the roughly 650 KiB of codec
-// state, and is the way to re-arm an encoder after a latched error or a
-// Flush. It re-validates cfg, discards buffered input and resets all
-// per-stream state. After a successful Reset the encoder is ready to encode
-// as if freshly constructed; on error it is left unconfigured, and every
+// independent streams without re-allocating the codec state (see
+// aac.Encoder.Reset for its size), and is the way to re-arm an encoder after a
+// latched error or a Flush. It re-validates cfg, discards buffered input and
+// resets all per-stream state. After a successful Reset the encoder is ready to
+// encode as if freshly constructed; on error it is left unconfigured, and every
 // method reports that until a later Reset succeeds.
 func (e *FrameEncoder) Reset(cfg Config) error {
 	e.disarm()

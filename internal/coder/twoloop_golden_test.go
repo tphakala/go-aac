@@ -90,7 +90,7 @@ func TestTwoLoopAgainstC(t *testing.T) {
 
 	f := openFixture(t, "twoloop_search.bin")
 	lcg := cnmrLCG(0x517cc1b7)
-	var cd Coder
+	cd := Coder{Cache: new(BandCostCache)}
 	var psy [128]PsyBand
 
 	for ci, tc := range cases {

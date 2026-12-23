@@ -101,16 +101,11 @@ func (c *Coder) sectionBits(n *[CBTotAll]int, in, scaled []float32, scaleIdx, st
 		return
 	}
 	q := tables.Pow2SF[qIdx]
-	clippedEscape := 165140.0 * tables.Pow2SF[tables.PowSF2Zero+scaleIdx-ScaleOnePos+ScaleDiv512]
+	iq := tables.Pow2SF[tables.PowSF2Zero+scaleIdx-ScaleOnePos+ScaleDiv512]
 	for i, qv := range qcoefs {
-		if qv != 16 && qv != -16 {
-			continue
-		}
-		if t := fmath.Absf(in[i]); t >= clippedEscape {
-			n[EscBT] += 21
-		} else {
-			cq := clip(quant(t, q, RoundStandard), 0, (1<<13)-1)
-			n[EscBT] += log2i(cq)*2 - 4 + 1
+		if qv == 16 || qv == -16 {
+			_, b := escapeCost(fmath.Absf(in[i]), iq, q, 165140.0*iq)
+			n[EscBT] += b
 		}
 	}
 }

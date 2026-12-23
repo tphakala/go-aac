@@ -89,10 +89,11 @@ psychoacoustic model, and the butterfly stage of the forward MDCT. The `simd`
 library picks the widest path the CPU supports at runtime and falls back to pure
 Go on any CPU without it. All use NEON on arm64. On x86_64 they use AVX
 (AbsPow34 and the peak scan with an SSE path below that, the MDCT stage with an
-SSE2 one). Two more kernels are Go assembly in this module: the forward step of
-the NMR Viterbi trellis, node cost included, and the cost-only band cost
-evaluated by every rate-distortion estimate. Both use AVX2 on x86_64 and NEON on
-arm64, with the scalar loop on any other CPU and under `SIMD_DISABLE`. Every
+SSE2 one). Three more kernels are Go assembly in this module: the forward step of
+the NMR Viterbi trellis, node cost included, the NMR band cost curves, which cost
+all scalefactor candidates of a band at once, one per vector lane, and the
+cost-only band cost behind the other rate-distortion estimates. All three use
+AVX2 on x86_64 and NEON on arm64, with the scalar loop on any other CPU and under `SIMD_DISABLE`. Every
 backend is bit-identical, so the default build produces byte-identical output to
 the scalar path and passes the same differential oracle gate, not a relaxed PSNR
 tier.

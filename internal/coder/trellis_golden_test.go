@@ -11,7 +11,7 @@ import (
 
 func TestCodebookTrellisRateMatchesC(t *testing.T) {
 	sce, psy := newTonalSCE(t)
-	var c Coder
+	c := Coder{Cache: new(BandCostCache)}
 	c.SearchForQuantizersFast(128000, 44100, 1, sce, psy, 120.0)
 
 	// adjust_frame_information, mono long-window subset.

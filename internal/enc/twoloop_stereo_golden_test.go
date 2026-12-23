@@ -82,7 +82,7 @@ func TestTwoLoopStereoAgainstC(t *testing.T) {
 	}
 	f := &tlsReader{t: t, buf: raw}
 	lcg := tlsLCG(0x243f6a88)
-	var cd coder.Coder
+	cd := coder.Coder{Cache: new(coder.BandCostCache)}
 	var psy [2][128]coder.PsyBand
 
 	cases := []struct {

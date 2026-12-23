@@ -20,17 +20,28 @@ import (
 // codebook_trellis_rate, preallocated here so the encode path performs no
 // steady-state allocations (docs/go-design.md allocation policy).
 type Coder struct {
-	scoefs          [1024]float32
-	qcoefs          [96]int32
-	cacheGeneration uint16
-	cache           [256][128]cacheEntry
-	path            [121][CBTotAll]trellisPath
-	stackRun        [120]int
-	stackCB         [120]int
-	lpcScratch      [1024]float64 // ff_lpc windowed_samples scratch (TNS)
+	scoefs     [1024]float32
+	qcoefs     [96]int32
+	curve      curveScratch
+	path       [121][CBTotAll]trellisPath
+	stackRun   [120]int
+	stackCB    [120]int
+	lpcScratch [1024]float64 // ff_lpc windowed_samples scratch (TNS)
+	// Cache memoizes band costs for the two-loop and fast coders, which need it
+	// set. The NMR coder does not use it.
+	Cache *BandCostCache
 	// RandomState is the deterministic PNS noise LFSR, seeded with
 	// 0x1f2e3d4c at init (aacenc.c:1640 @ d09d5afc3a).
 	RandomState int32
+}
+
+// BandCostCache is the memo of quantizeBandCostCached, about 512 KiB. An entry is
+// valid only while its stamp equals generation. The stamp lives here and never
+// restarts, so a cache kept across encoder Resets cannot serve an entry from an
+// earlier stream.
+type BandCostCache struct {
+	generation uint16
+	entries    [256][128]cacheEntry
 }
 
 // cacheEntry mirrors AACQuantizeBandCostCacheEntry (libavcodec/aacenc.h
@@ -49,10 +60,11 @@ type cacheEntry struct {
 // @ d09d5afc3a. Must be called per channel per search iteration
 // (docs/porting-guide.md pitfall 6).
 func (c *Coder) CacheInit() {
-	c.cacheGeneration++
-	if c.cacheGeneration == 0 {
-		c.cache = [256][128]cacheEntry{}
-		c.cacheGeneration = 1
+	m := c.Cache
+	m.generation++
+	if m.generation == 0 { // wrapped: stamps from 65535 calls ago would match again
+		clear(m.entries[:])
+		m.generation = 1
 	}
 }
 
@@ -94,6 +106,18 @@ var cbDescriptors = [16]cbInfo{
 func quant(coef, q, rounding float32) int {
 	a := coef * q
 	return int(fmath.Sqrt32(a*fmath.Sqrt32(a)) + rounding)
+}
+
+// escapeCost returns the dequantized magnitude and the escape bits of a codebook 11
+// coefficient of magnitude t, codeword and sign excluded: the BT_ESC arm of
+// quantize_and_encode_band_cost_template (aaccoder.c:75 @ d09d5afc3a) at standard rounding.
+// clipped is 165140 * iq.
+func escapeCost(t, iq, q, clipped float32) (quantized float32, nbits int) {
+	if t >= clipped {
+		return clipped, 21
+	}
+	cq := clip(quant(t, q, RoundStandard), 0, (1<<13)-1)
+	return float32(tables.Pow43[cq] * iq), log2i(cq)*2 - 4 + 1
 }
 
 // log2i is FFmpeg's av_log2: floor(log2(v)) with log2i(0) == 0.
@@ -167,7 +191,7 @@ func (c *Coder) quantizeAndEncodeBandCost(in, scaled []float32,
 	// size <= 96 always (the widest SwbSize1024 entry is 96), so c.qcoefs[:size]
 	// never panics.
 	qcoefs := c.qcoefs[:size]
-	// This is the hot path of the NMR band curves. bandCostAsm returns the same
+	// This is the hot path of the two-loop and fast searches. bandCostAsm returns the same
 	// cost, bit count, energy and early exit as the scalar loop below, which
 	// stays the reference: a change to the loop is mirrored in bandcost_*.s. The
 	// kernel needs a band whose width is a multiple of four, as every swb width is.
@@ -399,15 +423,16 @@ func (c *Coder) quantizeBandCost(in, scaled []float32, scaleIdx, cb int,
 func (c *Coder) quantizeBandCostCached(w, g int, in, scaled []float32,
 	scaleIdx, cb int, lambda, uplim float32, resBits *int, energy *float32,
 	rtz int8) float32 {
-	entry := &c.cache[scaleIdx][w*16+g]
-	if entry.generation != c.cacheGeneration || entry.cb != int8(cb) || entry.rtz != rtz {
+	m := c.Cache
+	entry := &m.entries[scaleIdx][w*16+g]
+	if entry.generation != m.generation || entry.cb != int8(cb) || entry.rtz != rtz {
 		b := 0
 		entry.rd = c.quantizeBandCost(in, scaled, scaleIdx, cb, lambda, uplim,
 			&b, &entry.energy)
 		entry.bits = int32(b)
 		entry.cb = int8(cb)
 		entry.rtz = rtz
-		entry.generation = c.cacheGeneration
+		entry.generation = m.generation
 	}
 	if resBits != nil {
 		*resBits = int(entry.bits)

@@ -5,6 +5,7 @@ package enc
 import (
 	"bytes"
 	"math"
+	"reflect"
 	"testing"
 
 	"github.com/tphakala/go-aac/internal/coder"
@@ -216,6 +217,46 @@ func TestNMRStateRetainedAcrossCoderSwitch(t *testing.T) {
 			}
 			compareStreams(t, "CoderNMR arm after the round trip", want,
 				encodeSwitchStream(t, pooled))
+		})
+	}
+}
+
+// TestBandCostCacheRetention requires the band-cost memo to be allocated once, never for an encoder
+// that only runs NMR, and to come through Reset with its stamp unchanged. The memo is not scrubbed,
+// so a stamp that restarted would match entries of an earlier stream. That rarely changes a byte,
+// which is why the stamp is read here; TestBandCostCacheOutlivesCoder in package coder covers what
+// it does.
+func TestBandCostCacheRetention(t *testing.T) {
+	stamp := func(m *coder.BandCostCache) uint64 {
+		return reflect.ValueOf(m).Elem().FieldByName("generation").Uint()
+	}
+	for name, seq := range map[string][]CoderKind{
+		"twoloop twice":           {CoderTwoLoop, CoderTwoLoop},
+		"NMR, fast, NMR, twoloop": {CoderNMR, CoderFast, CoderNMR, CoderTwoLoop},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var e Encoder
+			var cache *coder.BandCostCache
+			var before uint64
+			for i, kind := range seq {
+				if err := e.Reset(nmrSwitchCfg(kind)); err != nil {
+					t.Fatal(err)
+				}
+				if cache == nil {
+					cache = e.cd.Cache
+					if (cache == nil) != (kind == CoderNMR) {
+						t.Fatalf("Reset %d: memo allocated: %v, with coder %d", i, cache != nil, kind)
+					}
+				} else if e.cd.Cache != cache || stamp(cache) != before {
+					t.Fatalf("Reset %d: memo kept: %v, stamp %d, was %d", i, e.cd.Cache == cache, stamp(e.cd.Cache), before)
+				}
+				encodeSwitchStream(t, &e)
+				if cache != nil {
+					if before = stamp(cache); before == 0 {
+						t.Fatalf("stream %d did not use the memo", i)
+					}
+				}
+			}
 		})
 	}
 }
