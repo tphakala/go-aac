@@ -90,9 +90,10 @@ func subbandScale(dst, src []int32, scale, offset, length int) {
 			dst[i] = out * ssign
 		}
 	default:
-		// The C logs "Overflow in subband_scale()" and leaves dst untouched;
-		// unreachable for valid LC streams (offset - (|scale|>>2) <= -32 needs
-		// an absurd scalefactor). Preserve the no-op.
+		// The C logs "Overflow in subband_scale()" and leaves dst untouched.
+		// An intensity position of -120 or lower gets here (offset -
+		// (|scale|>>2) <= -32), which this module's encoder writes when the left
+		// channel is nearly silent. Preserve the no-op.
 	}
 }
 
