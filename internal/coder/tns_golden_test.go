@@ -274,3 +274,47 @@ func TestTNSAgainstC(t *testing.T) {
 	}
 	f.done()
 }
+
+// TestTNSFixedDirection pins the direction of start and stop blocks, which
+// aacenc_tns.c:ff_aac_search_for_tns @ d09d5afc3a fixes whatever the temporal
+// energy: 0 for a long start, 1 for a long stop. Each signal carries its energy
+// in the half that would give the other direction.
+func TestTNSFixedDirection(t *testing.T) {
+	for _, tc := range []struct {
+		wseq, front, want int
+	}{{LongStartSequence, 1, 0}, {LongStopSequence, 0, 1}} {
+		const srIdx = 3
+		var sce SingleChannelElement
+		sce.ICS.WindowSequence[0] = tc.wseq
+		sce.ICS.NumWindows = 1
+		sce.ICS.GroupLen[0] = 1
+		sce.ICS.SwbSizes = tables.SwbSize1024[srIdx]
+		sce.ICS.SwbOffset = tables.SwbOffset1024[srIdx]
+		sce.ICS.NumSwb = int(tables.NumSwb1024[srIdx])
+		sce.ICS.MaxSfb = sce.ICS.NumSwb
+		sce.ICS.TnsMaxBands = int(tables.TNSMaxBands1024[srIdx])
+		lcg := cnmrLCG(0x1f2e3d4c)
+		tnsSynthCoeffs(&lcg, &sce, 4, 12)
+		tnsSynthRetbuf(&lcg, &sce, false, [8]int{tc.front})
+		var psy [128]PsyBand
+		for i := range psy {
+			psy[i] = PsyBand{Threshold: 1, Energy: 100}
+		}
+
+		var cd Coder
+		cd.SearchForTNS(srIdx, &sce, &psy)
+		accepted := 0
+		for filt, order := range sce.TNS.Order[0] {
+			if order == 0 {
+				continue
+			}
+			accepted++
+			if got := sce.TNS.Direction[0][filt]; got != tc.want {
+				t.Errorf("sequence %d filter %d: direction %d, want %d", tc.wseq, filt, got, tc.want)
+			}
+		}
+		if accepted == 0 {
+			t.Errorf("sequence %d: no filter was accepted", tc.wseq)
+		}
+	}
+}

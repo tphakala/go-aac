@@ -91,6 +91,7 @@ const (
 // Mirrors struct AacPsyBand (aacpsy.c:117-127 @ d09d5afc3a).
 type band struct {
 	energy      float32 // band energy
+	lgEnergy    float32 // log2(energy), set only when energy > 0
 	thr         float32 // energy threshold
 	thrQuiet    float32 // threshold in quiet
 	nzLines     float32 // number of non-zero spectral lines

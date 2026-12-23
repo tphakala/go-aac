@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 
-//go:build !noasm
+//go:build !noasm && (amd64 || arm64)
 
 // Under -tags noasm both sides of every comparison below are the scalar loop,
 // so these tests are built only where a kernel can be compiled in, as
@@ -48,18 +48,19 @@ func fillBandCostInput(in []float32, rng *rand.Rand) {
 	}
 }
 
-// checkBandCost runs one cost-only quantizeAndEncodeBandCost call (out == nil,
-// which takes bandCostAsm where the CPU has it) against the same call with
-// a dequantized-output buffer (out != nil, which always runs the scalar loop
-// and leaves cost, bits and energy unchanged) and requires bit-identical cost,
-// bit count, quantized energy and early exit.
+// checkBandCost runs quantizeAndEncodeBandCost as dispatched (bandCostAsm where
+// the CPU has it) and again with the kernel switched off, which takes the scalar
+// loop, and requires bit-identical cost, bit count, quantized energy and early
+// exit.
 func checkBandCost(t *testing.T, c *Coder, in []float32, scaleIdx, cb int, lambda, uplim, rounding float32) {
 	t.Helper()
-	dequant := make([]float32, len(in))
 	gotBits, wantBits := -1, -1
 	gotEnergy, wantEnergy := float32(-1), float32(-1)
-	got := c.quantizeAndEncodeBandCost(nil, in, nil, nil, scaleIdx, cb, lambda, uplim, &gotBits, &gotEnergy, rounding)
-	want := c.quantizeAndEncodeBandCost(nil, in, dequant, nil, scaleIdx, cb, lambda, uplim, &wantBits, &wantEnergy, rounding)
+	got := c.quantizeAndEncodeBandCost(in, nil, scaleIdx, cb, lambda, uplim, &gotBits, &gotEnergy, rounding)
+	kernelOK := bandCostKernelOK
+	bandCostKernelOK = false
+	want := c.quantizeAndEncodeBandCost(in, nil, scaleIdx, cb, lambda, uplim, &wantBits, &wantEnergy, rounding)
+	bandCostKernelOK = kernelOK
 	if math.Float32bits(got) != math.Float32bits(want) || gotBits != wantBits || math.Float32bits(gotEnergy) != math.Float32bits(wantEnergy) {
 		t.Fatalf("cb %d sf %d size %d lambda %v uplim %v rounding %v: got (%v, %d, %v) want (%v, %d, %v)",
 			cb, scaleIdx, len(in), lambda, uplim, rounding, got, gotBits, gotEnergy, want, wantBits, wantEnergy)
@@ -184,14 +185,13 @@ func TestBandCostKernelUplimEquality(t *testing.T) {
 	rng := rand.New(rand.NewSource(20261106))
 	var c Coder
 	in := make([]float32, 96)
-	dequant := make([]float32, 96)
 	for trial := range 600 {
 		size := 8 + 4*rng.Intn(23)
 		fillBandCostInput(in[:size], rng)
 		cb := 1 + rng.Intn(11)
 		scaleIdx := rng.Intn(ScaleMaxPos + 1)
 		lambda := []float32{1, 0.3, 7.5}[trial%3]
-		full := c.quantizeAndEncodeBandCost(nil, in[:size], dequant[:size], nil, scaleIdx, cb, lambda, fmath.Inf32(), nil, nil, RoundStandard)
+		full := c.quantizeAndEncodeBandCost(in[:size], nil, scaleIdx, cb, lambda, fmath.Inf32(), nil, nil, RoundStandard)
 		checkBandCost(t, &c, in[:size], scaleIdx, cb, lambda, full, RoundStandard)
 	}
 }

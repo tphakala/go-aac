@@ -41,8 +41,10 @@ func (c *Coder) CodebookTrellisRate(pb *bits.Writer, sce *SingleChannelElement,
 	nextMinbits := fmath.Inf32()
 	nextMincb := 0
 
-	dsp.AbsPow34(c.scoefs[:], sce.Coeffs[:])
+	// Only this group's windows are read below.
 	start := win * 128
+	end := start + 1024/ics.NumWindows*groupLen
+	dsp.AbsPow34(c.scoefs[start:end], sce.Coeffs[start:end])
 	for cb := range CBTotAll {
 		c.path[0][cb].cost = float32(runBits + 4)
 		c.path[0][cb].prevIdx = -1
@@ -83,6 +85,16 @@ func (c *Coder) CodebookTrellisRate(pb *bits.Writer, sce *SingleChannelElement,
 				c.path[swb+1][cb].prevIdx = -1
 				c.path[swb+1][cb].run = 0
 			}
+			// The codebooks from 12 up code no spectrum, so nbits stays 0 there.
+			var nbits [CBTotAll]int
+			if startcb <= EscBT {
+				for w := range groupLen {
+					c.sectionBits(&nbits,
+						sce.Coeffs[start+w*128:start+w*128+size],
+						c.scoefs[start+w*128:start+w*128+size],
+						sce.SfIdx[win*16+swb], startcb)
+				}
+			}
 			for cb := startcb; cb < CBTotAll; cb++ {
 				if cb >= 12 && sce.BandType[win*16+swb] != int(tables.CBOutMap[cb]) {
 					c.path[swb+1][cb].cost = 61450
@@ -90,14 +102,7 @@ func (c *Coder) CodebookTrellisRate(pb *bits.Writer, sce *SingleChannelElement,
 					c.path[swb+1][cb].run = 0
 					continue
 				}
-				var bandBits float32
-				for w := range groupLen {
-					bandBits += float32(c.quantizeBandCostBits(
-						sce.Coeffs[start+w*128:start+w*128+size],
-						c.scoefs[start+w*128:start+w*128+size],
-						sce.SfIdx[win*16+swb],
-						int(tables.CBOutMap[cb])))
-				}
+				bandBits := float32(nbits[cb])
 				costStayHere := c.path[swb][cb].cost + bandBits
 				costGetHere := minbits + bandBits + float32(runBits+4)
 				if runValueBits[c.path[swb][cb].run] != runValueBits[c.path[swb][cb].run+1] {

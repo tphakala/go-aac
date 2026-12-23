@@ -179,6 +179,77 @@ int main(void)
         fclose(f);
     }
 
+    /* band_sweep.bin: the writer and the per-codebook bit counts over every
+     * codebook, six scalefactors and both rounding modes. Each record is one
+     * 96-wide band: int32 sf, float32 in[96], int32 bits[11]
+     * (quantize_band_cost_bits for codebooks 1..11), then for each codebook and
+     * rtz 0, 1: int32 bit count, int32 byte count, bytes
+     * (quantize_and_encode_band). The band mixes three LCG amplitude tiers in
+     * units of IQ with pinned magnitudes: signed zeros, both sides of every
+     * quantizer step from 15 to 17 in either rounding mode, the 8191 escape
+     * clamp, and both sides of CLIPPED_ESCAPE. */
+    {
+        static const int sfs[6] = {0, 60, 100, SCALE_ONE_POS, 187, 255};
+        static const float tiers[3] = {2.0f, 14.0f, 400.0f};
+        static const float rounds[2] = {ROUND_STANDARD, ROUND_TO_ZERO};
+        FILE *f = fopen("band_sweep.bin", "wb");
+        uint32_t state = 0x1f2e3d4c;
+        int r, cb, rtz, k;
+        if (!f) { perror("band_sweep.bin"); exit(1); }
+        for (r = 0; r < 6; r++) {
+            const int32_t sf = sfs[r];
+            const float iq = ff_aac_pow2sf_tab[POW_SF2_ZERO + sf - SCALE_ONE_POS + SCALE_DIV_512];
+            const float clipped = 165140.0f * iq;
+            float in[96], scaled[96];
+            int n = 0;
+            in[n++] = 0.0f;
+            in[n++] = -0.0f;
+            for (k = 15; k <= 17; k++)
+                for (i = 0; i < 2; i++) {
+                    float x = (float)pow(k - rounds[i], 4.0 / 3.0) * iq;
+                    in[n++] = nextafterf(nextafterf(x, 0.0f), 0.0f);
+                    in[n++] = nextafterf(x, 0.0f);
+                    in[n++] = -x;
+                    in[n++] = nextafterf(x, INFINITY);
+                    in[n++] = -nextafterf(nextafterf(x, INFINITY), INFINITY);
+                }
+            in[n++] = (8190.0f * cbrtf(8190.0f)) * iq;
+            in[n++] = -(8191.0f * cbrtf(8191.0f)) * iq;
+            in[n++] = 165135.0f * iq;
+            in[n++] = nextafterf(clipped, 0.0f);
+            in[n++] = -clipped;
+            in[n++] = nextafterf(clipped, INFINITY);
+            in[n++] = 4.0f * clipped;
+            while (n < 96) {
+                state = lcg(state);
+                in[n] = tiers[n % 3] * iq * ((float)(int32_t)state / 2147483648.0f);
+                n++;
+            }
+            fwrite(&sf, 4, 1, f);
+            fwrite(in, sizeof(float), 96, f);
+            sctx.aacdsp.abs_pow34(scaled, in, 96);
+            for (cb = 1; cb <= 11; cb++) {
+                int32_t bits = quantize_band_cost_bits(&sctx, in, scaled, 96, sf, cb,
+                                                       0.0f, INFINITY, NULL, NULL);
+                fwrite(&bits, 4, 1, f);
+            }
+            for (cb = 1; cb <= 11; cb++)
+                for (rtz = 0; rtz < 2; rtz++) {
+                    uint8_t buf[1024] = {0};
+                    int32_t nbits, nbytes;
+                    init_put_bits(&sctx.pb, buf, sizeof(buf));
+                    quantize_and_encode_band(&sctx, &sctx.pb, in, NULL, 96, sf, cb, 1.0f, rtz);
+                    nbits = put_bits_count(&sctx.pb);
+                    flush_put_bits(&sctx.pb);
+                    nbytes = put_bytes_output(&sctx.pb);
+                    fwrite(&nbits, 4, 1, f);
+                    fwrite(&nbytes, 4, 1, f);
+                    fwrite(buf, 1, nbytes, f);
+                }
+        }
+        fclose(f);
+    }
+
     /* Phase 2: grouped EIGHT_SHORT fixtures. A castanet-like frame is
      * windowed with apply_eight_short_window semantics (sine short, both
      * shapes current), transformed with 8x mdct128, given per-window

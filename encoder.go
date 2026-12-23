@@ -271,7 +271,8 @@ func (e *Encoder) Reset(cfg EncoderConfig) error {
 // slice per channel, up to FrameSize samples each; only the final frame of
 // a stream may be shorter, and it is zero-padded) and appends the encoded
 // access unit to dst, returning the extended slice. It is append-style
-// like strconv.AppendInt: allocation-free when dst has capacity.
+// like strconv.AppendInt: allocation-free when dst has capacity, except for a
+// few small analysis windows the process caches on first use.
 //
 // The returned bytes are one RAW access unit, not a self-framing stream:
 // concatenating raw access units produces a byte stream no decoder

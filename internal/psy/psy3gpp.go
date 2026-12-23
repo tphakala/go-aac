@@ -56,7 +56,7 @@ func calcPE3gpp(band *band) float32 {
 	band.peConst = 0.0
 	band.activeLines = 0.0
 	if band.energy > band.thr {
-		a := fmath.Log232(band.energy)
+		a := band.lgEnergy // energy > thr >= 0, so calcThr3gpp has set it
 		pe := a - fmath.Log232(band.thr)
 		band.activeLines = band.nzLines
 		if pe < psy3gppC1 {
@@ -123,6 +123,9 @@ func calcThr3gpp(wi *WindowInfo, numBands int, pch *channel, bandSizes []uint8,
 			}
 			if band.energy > 0 {
 				temp = fmath.Sqrt32(float32(bandSizes[g]) / band.energy)
+				// The C takes this log in calc_pe_3gpp, which runs up to four
+				// times per band on the same energy.
+				band.lgEnergy = fmath.Log232(band.energy)
 			} else {
 				temp = 0
 			}

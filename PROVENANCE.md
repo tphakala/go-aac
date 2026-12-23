@@ -172,6 +172,12 @@ arch-independent output hash of every vendored function, and
 float64 FMA. These barriers also make a `GOAMD64=v3` build (which does fuse)
 safe.
 
+`internal/fmath/log232.go` (`Log232`, `logFrac`) also derives from
+`src/math/log.go`. It evaluates the same reduction and polynomial for a float32
+argument, with the same barrier on every product, and returns the bits of
+`float32(log2(x))` for the vendored `log2` (`TestLog232MatchesVendoredLog2`). It
+is not marked `//go:noinline`: the barriers alone stop the fusion.
+
 This vendored code is BSD-3-Clause licensed by The Go Authors, reproduced in
 `LICENSE.golang`, and is compatible with this repository's LGPL-2.1-or-later
 license.

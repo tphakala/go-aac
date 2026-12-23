@@ -61,6 +61,28 @@ func TestLog232(t *testing.T) {
 	}
 }
 
+// TestLog232MatchesVendoredLog2 checks Log232 against the vendored log2 on every
+// mantissa of one binade, then on the mantissas where its path changes under
+// every sign and exponent. The exponent only enters the final sum, so the two
+// loops together cover every float32.
+func TestLog232MatchesVendoredLog2(t *testing.T) {
+	check := func(b uint32) {
+		x := math.Float32frombits(b)
+		got, want := Log232(x), float32(log2(float64(x)))
+		if math.Float32bits(got) != math.Float32bits(want) && (got == got || want == want) {
+			t.Fatalf("Log232(%#08x) = %v, want %v", b, got, want)
+		}
+	}
+	for m := range uint32(1 << 23) {
+		check(0x3f000000 | m)
+	}
+	for se := range uint32(1 << 9) {
+		for _, m := range []uint32{0, 1, 0x3504f3, 0x3504f4, 0x7fffff} {
+			check(se<<23 | m)
+		}
+	}
+}
+
 func TestInf32(t *testing.T) {
 	inf := Inf32()
 	if !(inf > math.MaxFloat32) {

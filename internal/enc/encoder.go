@@ -84,8 +84,9 @@ type Config struct {
 
 // Encoder is the AAC encoder state: everything is preallocated here so the
 // encode path is allocation-free in steady state (docs/go-design.md
-// allocation policy). Mirrors the mono/stereo AAC-LC subset of AACEncContext
-// (libavcodec/aacenc.h @ d09d5afc3a).
+// allocation policy), apart from the TNS analysis windows, which the process
+// caches the first time it needs each length (internal/dsp/lpc.go). Mirrors the
+// mono/stereo AAC-LC subset of AACEncContext (libavcodec/aacenc.h @ d09d5afc3a).
 type Encoder struct {
 	cfg              Config
 	samplerateIndex  int
@@ -491,11 +492,7 @@ func (e *Encoder) analyzeWindowAndTransform(ch int, flush bool) error {
 	var clipAvoidance float32
 	wlen := 2048 / ics.NumWindows
 	for w := range ics.NumWindows {
-		wbuf := overlap[w*128:]
-		var maxAbs float32
-		for j := range wlen {
-			maxAbs = max(maxAbs, fmath.Absf(wbuf[j]))
-		}
+		maxAbs := dsp.MaxAbs(overlap[w*128 : w*128+wlen])
 		if maxAbs > clipAvoidanceFactor {
 			ics.WindowClipping[w] = true
 			clipAvoidance = max(clipAvoidance, maxAbs)

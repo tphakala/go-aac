@@ -107,22 +107,22 @@ func log2i(v int) int {
 func clip(v, lo, hi int) int { return fmath.Clipi(v, lo, hi) }
 
 // quantizeAndEncodeBandCost quantizes in with scalefactor index scaleIdx and
-// codebook cb, returning the rate-distortion cost. When pb is non-nil the
-// codewords, sign bits and escapes are written; when out is non-nil the
-// dequantized coefficients are stored; when scaled is nil the pow34 spectrum
-// is computed into the Coder scratch. resBits/energy receive the exact
+// codebook cb, returning the rate-distortion cost. When scaled is nil the pow34
+// spectrum is computed into the Coder scratch. resBits/energy receive the exact
 // spectral bit count and quantized energy when non-nil. For codebooks 1 to 11 the
 // function returns uplim as soon as the cost reaches it, with the rest of the
-// band neither costed nor written and resBits and energy left unset.
-// Mirrors aaccoder.c:quantize_and_encode_band_cost_template @ d09d5afc3a
-// (aaccoder.c:75-193), with the nine QUANTIZE_AND_ENCODE_BAND_COST_FUNC
+// band not costed and resBits and energy left unset.
+// Mirrors the cost half of aaccoder.c:quantize_and_encode_band_cost_template
+// @ d09d5afc3a (aaccoder.c:75-193), with the nine QUANTIZE_AND_ENCODE_BAND_COST_FUNC
 // macro specializations folded into one table-driven body per
-// docs/go-design.md.
+// docs/go-design.md. The C also writes the band when pb is set and stores the
+// dequantized coefficients when out is set: QuantizeAndEncodeBand does the
+// former, and nothing in this port needs the latter.
 // Splitting it would break the line-by-line mapping to the pinned source,
 // hence the complexity waivers.
 //
 //nolint:gocognit,gocyclo // faithful port of a single C function, see above
-func (c *Coder) quantizeAndEncodeBandCost(pb *bits.Writer, in, out, scaled []float32,
+func (c *Coder) quantizeAndEncodeBandCost(in, scaled []float32,
 	scaleIdx, cb int, lambda, uplim float32, resBits *int, energy *float32,
 	rounding float32) float32 {
 	size := len(in)
@@ -140,11 +140,6 @@ func (c *Coder) quantizeAndEncodeBandCost(pb *bits.Writer, in, out, scaled []flo
 		}
 		if energy != nil {
 			*energy = qenergy
-		}
-		if out != nil {
-			for i := range size {
-				out[i] = 0
-			}
 		}
 		return cost * lambda
 	}
@@ -172,12 +167,11 @@ func (c *Coder) quantizeAndEncodeBandCost(pb *bits.Writer, in, out, scaled []flo
 	// size <= 96 always (the widest SwbSize1024 entry is 96), so c.qcoefs[:size]
 	// never panics.
 	qcoefs := c.qcoefs[:size]
-	// Cost-only calls (no bitstream, no dequantized output) are the hot path of
-	// the NMR band curves. bandCostAsm returns the same cost, bit count, energy
-	// and early exit as the scalar loop below, which stays the reference: a
-	// change to the loop is mirrored in bandcost_*.s. The kernel needs a band
-	// whose width is a multiple of four, as every swb width is.
-	if bandCostKernelOK && pb == nil && out == nil && size >= bandCostMinSize && size <= bandCostMaxSize && size&3 == 0 {
+	// This is the hot path of the NMR band curves. bandCostAsm returns the same
+	// cost, bit count, energy and early exit as the scalar loop below, which
+	// stays the reference: a change to the loop is mirrored in bandcost_*.s. The
+	// kernel needs a band whose width is a multiple of four, as every swb width is.
+	if bandCostKernelOK && size >= bandCostMinSize && size <= bandCostMaxSize && size&3 == 0 {
 		cost, qenergy, nbits, exited := bandCostAsm(in, qcoefs, sb, cv, &tables.Pow43, rng, off, bandCostFlagTable[cb], iq, q, rounding, clippedEscape, lambda, uplim)
 		if exited {
 			return uplim
@@ -198,8 +192,7 @@ func (c *Coder) quantizeAndEncodeBandCost(pb *bits.Writer, in, out, scaled []flo
 	// axes: BT_PAIR selects dim, BT_UNSIGNED selects the inner body, BT_ESC
 	// guards the escape. BT_ESC is only ever set together with BT_PAIR in the
 	// C (ESC/ESC_RTZ set BT_PAIR; SQUAD/UQUAD are the only quads and set
-	// neither), so the escape branch and escape emission live only in the
-	// dim==2 body.
+	// neither), so the escape branch lives only in the dim==2 body.
 	if d.pair {
 		// i+2 <= size enumerates the identical i as i < size: every
 		// scalefactor-band width in SwbSize1024/SwbSize128 is a multiple of 4
@@ -236,13 +229,6 @@ func (c *Coder) quantizeAndEncodeBandCost(pb *bits.Writer, in, out, scaled []flo
 						quantized = float32(vec[j] * iq) // no FMA into di below
 					}
 					di := t - quantized
-					if out != nil {
-						if inSeg[j] >= 0 {
-							out[i+j] = quantized
-						} else {
-							out[i+j] = -quantized
-						}
-					}
 					if vec[j] != 0.0 {
 						curbits++
 					}
@@ -256,9 +242,6 @@ func (c *Coder) quantizeAndEncodeBandCost(pb *bits.Writer, in, out, scaled []flo
 					quantized := float32(vec[j] * iq)    // no FMA into di below
 					t2 := float32(quantized * quantized) // no cross-statement FMA
 					qenergy += t2
-					if out != nil {
-						out[i+j] = quantized
-					}
 					di := inSeg[j] - quantized
 					t3 := float32(di * di)
 					rd += t3
@@ -269,31 +252,6 @@ func (c *Coder) quantizeAndEncodeBandCost(pb *bits.Writer, in, out, scaled []flo
 			totBits += curbits
 			if cost >= uplim {
 				return uplim
-			}
-			if pb != nil {
-				pb.Put(int(sb[curidx]),
-					uint32(tables.SpectralCodes[cb-1][curidx]))
-				if d.unsigned {
-					for j := range 2 {
-						if vec[j] != 0.0 {
-							var sign uint32
-							if inSeg[j] < 0.0 {
-								sign = 1
-							}
-							pb.Put(1, sign)
-						}
-					}
-				}
-				if d.escape {
-					for j := range 2 {
-						if vec[j] == 64.0 {
-							coef := clip(quant(fmath.Absf(inSeg[j]), q, rounding), 16, (1<<13)-1)
-							length := log2i(coef)
-							pb.Put(length-4+1, uint32(1)<<(length-4+1)-2)
-							pb.Put(length, uint32(coef))
-						}
-					}
-				}
 			}
 		}
 	} else {
@@ -320,13 +278,6 @@ func (c *Coder) quantizeAndEncodeBandCost(pb *bits.Writer, in, out, scaled []flo
 					t := fmath.Absf(inSeg[j])
 					quantized := float32(vec[j] * iq) // no FMA into di below
 					di := t - quantized
-					if out != nil {
-						if inSeg[j] >= 0 {
-							out[i+j] = quantized
-						} else {
-							out[i+j] = -quantized
-						}
-					}
 					if vec[j] != 0.0 {
 						curbits++
 					}
@@ -340,9 +291,6 @@ func (c *Coder) quantizeAndEncodeBandCost(pb *bits.Writer, in, out, scaled []flo
 					quantized := float32(vec[j] * iq)    // no FMA into di below
 					t2 := float32(quantized * quantized) // no cross-statement FMA
 					qenergy += t2
-					if out != nil {
-						out[i+j] = quantized
-					}
 					di := inSeg[j] - quantized
 					t3 := float32(di * di)
 					rd += t3
@@ -353,21 +301,6 @@ func (c *Coder) quantizeAndEncodeBandCost(pb *bits.Writer, in, out, scaled []flo
 			totBits += curbits
 			if cost >= uplim {
 				return uplim
-			}
-			if pb != nil {
-				pb.Put(int(sb[curidx]),
-					uint32(tables.SpectralCodes[cb-1][curidx]))
-				if d.unsigned {
-					for j := range 4 {
-						if vec[j] != 0.0 {
-							var sign uint32
-							if inSeg[j] < 0.0 {
-								sign = 1
-							}
-							pb.Put(1, sign)
-						}
-					}
-				}
 			}
 		}
 	}
@@ -381,40 +314,83 @@ func (c *Coder) quantizeAndEncodeBandCost(pb *bits.Writer, in, out, scaled []flo
 	return cost
 }
 
-// QuantizeAndEncodeBand quantizes one band and writes its codewords.
-// rtz selects round-to-zero quantization of ESC escapes for near-clipping
-// windows. Mirrors aaccoder.c:quantize_and_encode_band @ d09d5afc3a (the
-// rtz table differs from the standard one only in the ESC entry).
+// QuantizeAndEncodeBand quantizes one band and writes its codewords, sign bits
+// and escapes. rtz selects round-to-zero quantization for codebook 11 in
+// near-clipping windows. Mirrors aaccoder.c:quantize_and_encode_band and the
+// put_bits half of quantize_and_encode_band_cost_template (aaccoder.c:168-185
+// and 279-285 @ d09d5afc3a); the cost half is quantizeAndEncodeBandCost. The C
+// computes the cost here too and discards it, and stops writing once it
+// overflows to +Inf, which truncates very loud bands; this writes every band in
+// full. The lambda parameter is kept for parity with the C.
 //
-// The lambda parameter is kept for signature parity with the C, which costs the
-// band with it. Nothing reads that cost, so it is taken at lambda 0 here: at a
-// large lambda the cost of a very loud band overflows to +Inf, and the early
-// exit then leaves its remaining codewords out, as it does in the C.
+// The band is a multiple of four wide, as every swb width is, and at most 96.
+// The escape conversion is defined while the quantized magnitude fits an int: at
+// scalefactor 0 that is a coefficient below 2.8e17 where int has 64 bits, and
+// far less in the C, where it has 32. The encoder checks the spectrum against
+// 1e16, but before TNS and stereo.
 func (c *Coder) QuantizeAndEncodeBand(pb *bits.Writer, in []float32,
 	scaleIdx, cb int, _ float32, rtz bool) {
+	d := cbDescriptors[cb]
+	if d.zeroLike {
+		return
+	}
 	rounding := float32(RoundStandard)
 	if rtz && cb == EscBT {
 		rounding = RoundToZero
 	}
-	c.quantizeAndEncodeBandCost(pb, in, nil, nil, scaleIdx, cb, 0,
-		fmath.Inf32(), nil, nil, rounding)
+	qIdx := tables.PowSF2Zero - scaleIdx + ScaleOnePos - ScaleDiv512
+	q := tables.Pow2SF[qIdx]
+	maxval := int(tables.CBMaxval[cb])
+	scaled := c.scoefs[:len(in)]
+	dsp.AbsPow34(scaled, in)
+	qcoefs := c.qcoefs[:len(in)]
+	dsp.QuantizeBands(qcoefs, in, scaled, !d.unsigned, maxval, tables.Pow34SF[qIdx], rounding)
+	sb, codes := tables.SpectralBits[cb-1], tables.SpectralCodes[cb-1]
+	rng := int(tables.CBRange[cb])
+	off := 0
+	if !d.unsigned {
+		off = maxval
+	}
+	dim := 4
+	if d.pair {
+		dim = 2
+	}
+	for i := 0; i+dim <= len(qcoefs); i += dim {
+		inSeg, qSeg := in[i:i+dim], qcoefs[i:i+dim]
+		curidx := 0
+		var signs uint32
+		nsigns := 0
+		for j, qv := range qSeg {
+			curidx = curidx*rng + int(qv) + off
+			if d.unsigned && qv != 0 {
+				signs <<= 1
+				if inSeg[j] < 0 {
+					signs |= 1
+				}
+				nsigns++
+			}
+		}
+		// One Put for the codeword and its sign bits: at most 16 + 4 bits.
+		pb.Put(int(sb[curidx])+nsigns, uint32(codes[curidx])<<nsigns|signs)
+		if d.escape {
+			for j, qv := range qSeg {
+				if qv == 16 {
+					coef := clip(quant(fmath.Absf(inSeg[j]), q, rounding), 16, (1<<13)-1)
+					length := log2i(coef)
+					pb.Put(length-4+1, uint32(1)<<(length-4+1)-2)
+					pb.Put(length, uint32(coef))
+				}
+			}
+		}
+	}
 }
 
 // quantizeBandCost mirrors aacenc_quantization.h:quantize_band_cost
 // @ d09d5afc3a.
 func (c *Coder) quantizeBandCost(in, scaled []float32, scaleIdx, cb int,
 	lambda, uplim float32, resBits *int, energy *float32) float32 {
-	return c.quantizeAndEncodeBandCost(nil, in, nil, scaled, scaleIdx, cb,
+	return c.quantizeAndEncodeBandCost(in, scaled, scaleIdx, cb,
 		lambda, uplim, resBits, energy, RoundStandard)
-}
-
-// quantizeBandCostBits mirrors aacenc_quantization.h:quantize_band_cost_bits
-// @ d09d5afc3a: the exact spectral bit count at lambda 0.
-func (c *Coder) quantizeBandCostBits(in, scaled []float32, scaleIdx, cb int) int {
-	auxBits := 0
-	c.quantizeAndEncodeBandCost(nil, in, nil, scaled, scaleIdx, cb,
-		0.0, fmath.Inf32(), &auxBits, nil, RoundStandard)
-	return auxBits
 }
 
 // quantizeBandCostCached memoizes quantizeBandCost per (scalefactor, band)

@@ -38,6 +38,7 @@ func TestSIMDEnabledMatchesKernels(t *testing.T) {
 		"internal/coder/bandcost_simd.go":      coder.BandCostIsSIMD,
 		"internal/coder/nmr_trellis_simd.go":   coder.NMRTrellisIsSIMD,
 		"internal/dsp/abspow34_simd.go":        dsp.AbsPow34IsSIMD,
+		"internal/dsp/maxabs_simd.go":          dsp.MaxAbsIsSIMD,
 		"internal/dsp/quantizebands_simd.go":   dsp.QuantizeBandsIsSIMD,
 		"internal/mdct/fftstage_simd.go":       mdct.FFTStageIsSIMD,
 		"internal/psy/hpfilter_simd.go":        psy.HpFilterIsSIMD,
