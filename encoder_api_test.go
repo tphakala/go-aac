@@ -3,8 +3,10 @@ package aac
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"math"
+	"math/rand"
 	"testing"
 )
 
@@ -290,4 +292,45 @@ func TestZeroValueEncoderPanicFree(t *testing.T) {
 		t.Fatalf("zero-value AudioSpecificConfig = % x, want nil", asc)
 	}
 	_ = e.Stats() // must not panic on a zero-value encoder
+}
+
+// TestEncodeNearSilentChannel encodes stereo with white noise on one channel and
+// next to nothing on the other. The energy ratio between the channels sets the
+// scalefactors of the intensity bands, and both cases used to index the
+// dequantizer tables out of range and panic: a quiet left channel gives very low
+// scalefactors, and a quiet enough right channel overflows the ratio, which on
+// amd64 came out as the lowest scalefactor, the largest gain, instead of the
+// highest. The quiet channel must also decode as silence.
+func TestEncodeNearSilentChannel(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		quiet int // index of the nearly silent channel
+		fill  func(i int, noise float64) float64
+	}{
+		{"idle left", 0, func(i int, _ float64) float64 {
+			if i%FrameSize == 0 {
+				return 1.0 / (1 << 23) // one LSB of 24-bit PCM, as an unconnected input gives
+			}
+			return 0
+		}},
+		{"faded right", 1, func(_ int, noise float64) float64 {
+			return 1e-22 * noise // the tail of a filter or a fade in float32
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rng := rand.New(rand.NewSource(1))
+			sig := [][]float32{make([]float32, 8*FrameSize), make([]float32, 8*FrameSize)}
+			for i := range sig[0] {
+				sig[1-tc.quiet][i] = float32(0.2 * rng.NormFloat64())
+				sig[tc.quiet][i] = float32(tc.fill(i, rng.NormFloat64()))
+			}
+			aus, asc := encodeCollect(t, EncoderConfig{SampleRate: 48000, Channels: 2, Bitrate: 128000}, sig)
+			_, pcmS16, _ := decodeAll(t, asc, aus)
+			for i := 2 * tc.quiet; i < len(pcmS16); i += 4 {
+				if v := int16(binary.LittleEndian.Uint16(pcmS16[i:])); v < -1 || v > 1 {
+					t.Fatalf("the nearly silent channel decodes to %d at sample %d", v, i/4)
+				}
+			}
+		})
+	}
 }

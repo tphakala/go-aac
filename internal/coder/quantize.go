@@ -111,7 +111,9 @@ func clip(v, lo, hi int) int { return fmath.Clipi(v, lo, hi) }
 // codewords, sign bits and escapes are written; when out is non-nil the
 // dequantized coefficients are stored; when scaled is nil the pow34 spectrum
 // is computed into the Coder scratch. resBits/energy receive the exact
-// spectral bit count and quantized energy when non-nil.
+// spectral bit count and quantized energy when non-nil. For codebooks 1 to 11 the
+// function returns uplim as soon as the cost reaches it, with the rest of the
+// band neither costed nor written and resBits and energy left unset.
 // Mirrors aaccoder.c:quantize_and_encode_band_cost_template @ d09d5afc3a
 // (aaccoder.c:75-193), with the nine QUANTIZE_AND_ENCODE_BAND_COST_FUNC
 // macro specializations folded into one table-driven body per
@@ -123,11 +125,6 @@ func clip(v, lo, hi int) int { return fmath.Clipi(v, lo, hi) }
 func (c *Coder) quantizeAndEncodeBandCost(pb *bits.Writer, in, out, scaled []float32,
 	scaleIdx, cb int, lambda, uplim float32, resBits *int, energy *float32,
 	rounding float32) float32 {
-	qIdx := tables.PowSF2Zero - scaleIdx + ScaleOnePos - ScaleDiv512
-	q := tables.Pow2SF[qIdx]
-	q34 := tables.Pow34SF[qIdx]
-	iq := tables.Pow2SF[tables.PowSF2Zero+scaleIdx-ScaleOnePos+ScaleDiv512]
-	clippedEscape := 165140.0 * iq
 	size := len(in)
 	var cost, qenergy float32
 	d := cbDescriptors[cb]
@@ -151,6 +148,14 @@ func (c *Coder) quantizeAndEncodeBandCost(pb *bits.Writer, in, out, scaled []flo
 		}
 		return cost * lambda
 	}
+	// The C reads these before the branch above. The scalefactor of a noise or
+	// intensity band can be outside the tables (-100 and -155 at the lowest),
+	// where the C gets a value it never uses and Go would panic.
+	qIdx := tables.PowSF2Zero - scaleIdx + ScaleOnePos - ScaleDiv512
+	q := tables.Pow2SF[qIdx]
+	q34 := tables.Pow34SF[qIdx]
+	iq := tables.Pow2SF[tables.PowSF2Zero+scaleIdx-ScaleOnePos+ScaleDiv512]
+	clippedEscape := 165140.0 * iq
 	if scaled == nil {
 		dsp.AbsPow34(c.scoefs[:size], in)
 		scaled = c.scoefs[:size]
@@ -380,13 +385,18 @@ func (c *Coder) quantizeAndEncodeBandCost(pb *bits.Writer, in, out, scaled []flo
 // rtz selects round-to-zero quantization of ESC escapes for near-clipping
 // windows. Mirrors aaccoder.c:quantize_and_encode_band @ d09d5afc3a (the
 // rtz table differs from the standard one only in the ESC entry).
+//
+// The lambda parameter is kept for signature parity with the C, which costs the
+// band with it. Nothing reads that cost, so it is taken at lambda 0 here: at a
+// large lambda the cost of a very loud band overflows to +Inf, and the early
+// exit then leaves its remaining codewords out, as it does in the C.
 func (c *Coder) QuantizeAndEncodeBand(pb *bits.Writer, in []float32,
-	scaleIdx, cb int, lambda float32, rtz bool) {
+	scaleIdx, cb int, _ float32, rtz bool) {
 	rounding := float32(RoundStandard)
 	if rtz && cb == EscBT {
 		rounding = RoundToZero
 	}
-	c.quantizeAndEncodeBandCost(pb, in, nil, nil, scaleIdx, cb, lambda,
+	c.quantizeAndEncodeBandCost(pb, in, nil, nil, scaleIdx, cb, 0,
 		fmath.Inf32(), nil, nil, rounding)
 }
 

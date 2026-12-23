@@ -9,10 +9,12 @@ import (
 
 // Coef2MinSF returns the minimum scalefactor where the quantized coef does
 // not clip. Mirrors aacenc_utils.h:coef2minsf @ d09d5afc3a. The float
-// expression is truncated once, after all four terms, exactly like the C.
+// expression is truncated once, after all four terms, exactly like the C. The
+// upper limit applies before that as well, since int(+Inf) depends on the
+// architecture.
 func Coef2MinSF(coef float32) uint8 {
 	t := float32(fmath.Log232(coef) * 4) // no FMA with the additive terms
-	return uint8(clip(int(t-69+ScaleOnePos-ScaleDiv512), 0, 255))
+	return uint8(clip(int(min(t-69+ScaleOnePos-ScaleDiv512, 255)), 0, 255))
 }
 
 // InitNextbandMap computes the nonzero-band successor map used by the
@@ -46,7 +48,10 @@ func SfdeltaCanRemoveBand(sce *SingleChannelElement, nextband *[128]uint8,
 
 // SetSpecialBandScalefactors derives scalefactor indices for NOISE and
 // INTENSITY bands from their energy values and clips both special delta
-// chains. Mirrors aaccoder.c:set_special_band_scalefactors @ d09d5afc3a.
+// chains. Mirrors aaccoder.c:set_special_band_scalefactors @ d09d5afc3a, except
+// that the upper limit also applies before the conversion to int. An energy ratio
+// can overflow to +Inf, which converts to the lowest int on amd64 and the highest
+// on arm64, and is undefined in the C.
 func SetSpecialBandScalefactors(sce *SingleChannelElement) {
 	prevscalerN := -255
 	prevscalerI := 0
@@ -59,10 +64,10 @@ func SetSpecialBandScalefactors(sce *SingleChannelElement) {
 			}
 			switch sce.BandType[w*16+g] {
 			case IntensityBT, IntensityBT2:
-				sce.SfIdx[w*16+g] = clip(int(fmath.Round32(fmath.Log232(sce.IsEner[w*16+g])*2)), -155, 100)
+				sce.SfIdx[w*16+g] = clip(int(min(fmath.Round32(fmath.Log232(sce.IsEner[w*16+g])*2), 100)), -155, 100)
 				bands++
 			case NoiseBT:
-				sce.SfIdx[w*16+g] = clip(3+int(fmath.Ceil32(fmath.Log232(sce.PnsEner[w*16+g])*2)), -100, 155)
+				sce.SfIdx[w*16+g] = clip(3+int(min(fmath.Ceil32(fmath.Log232(sce.PnsEner[w*16+g])*2), 155)), -100, 155)
 				if prevscalerN == -255 {
 					prevscalerN = sce.SfIdx[w*16+g]
 				}
