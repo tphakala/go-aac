@@ -2,6 +2,8 @@
 
 package dec
 
+import "encoding/binary"
+
 // frameSamples is the per-channel time-domain sample count of one AAC-LC
 // frame (1024). Every reconstructed frame emits exactly this many
 // inter-channel samples.
@@ -14,9 +16,9 @@ const frameSamples = 1024
 // reconstruction pass, so the pcm package reaches PCM without touching the
 // unexported reconstruct.
 //
-// The S16 samples are the decoder's native S32P output arithmetic-shifted
-// right by 16. That conversion is proven byte-identical to
-// "ffmpeg -bitexact -c:a aac_fixed -f s16le" (plan-d2 section 6): swresample
+// The S16 samples are the C decoder's S32P output (clip_output) arithmetic-shifted
+// right by 16, computed in one step by s16. That conversion is proven byte-identical
+// to "ffmpeg -bitexact -c:a aac_fixed -f s16le" (plan-d2 section 6): swresample
 // under BITEXACT is a plain truncating >>16 with no dither, and clip_output
 // already baked in the round-to-nearest bias.
 //
@@ -26,10 +28,15 @@ const frameSamples = 1024
 // overlap buffers, PNS) is then as it was before the call, except that a first
 // ADTS frame's header configuration stays latched.
 func (d *Decoder) AppendS16(dst, pkt []byte) (out []byte, samples int, err error) {
+	return d.appendS16(dst, pkt, nil)
+}
+
+// appendS16 is AppendS16 with the stage taps of reconstruct.
+func (d *Decoder) appendS16(dst, pkt []byte, taps *reconTaps) (out []byte, samples int, err error) {
 	if err := d.DecodeFrame(pkt); err != nil {
 		return dst, 0, err
 	}
-	d.reconstruct(nil)
+	d.reconstruct(taps)
 	return d.appendElemsS16(dst), frameSamples, nil
 }
 
@@ -74,9 +81,9 @@ func (d *Decoder) Channels() int {
 // appendElemsS16 appends the interleaved S16 PCM of the frame's decoded audio
 // elements (in bitstream order, from Elems) to dst. For an AAC-LC mono stream
 // Elems holds one SCE (one channel); for a stereo stream one CPE (L then R
-// interleaved per sample). reconstruct has already written each channel's
-// S32P samples into SCE.Output; only DSE/FIL are absent from Elems, so every
-// listed element is audio.
+// interleaved per sample). reconstruct has already written each channel's time
+// samples into SCE.Output; only DSE/FIL are absent from Elems, so every listed
+// element is audio.
 func (d *Decoder) appendElemsS16(dst []byte) []byte {
 	for i := range d.Elems {
 		e := &d.Elems[i]
@@ -105,32 +112,34 @@ func growS16(dst []byte, n int) (out []byte, idx int) {
 	return dst[:newLen], oldLen
 }
 
-// appendMonoS16 appends one channel of S32P output as little-endian S16.
+// s16 is clip_output (aacdec_dsp_template.c:604-617, USE_FIXED branch @ d09d5afc3a)
+// and the S32P to S16 shift in one step: (sat(v*128) + 0x8000) >> 16 equals
+// sat16((v + 256) >> 9). The shift is split so that v + 256 cannot wrap.
+func s16(v int32) uint16 {
+	v = (v>>8 + 1) >> 1
+	return uint16(int16(max(min(v, 32767), -32768)))
+}
+
+// appendMonoS16 appends one channel of time samples as little-endian S16.
 func appendMonoS16(dst []byte, ch []int32) []byte {
 	dst, idx := growS16(dst, len(ch))
-	for _, v := range ch {
-		s := uint16(int16(v >> 16))
-		dst[idx] = byte(s)
-		dst[idx+1] = byte(s >> 8)
-		idx += 2
+	b := dst[idx:]
+	for i, v := range ch {
+		binary.LittleEndian.PutUint16(b[2*i:2*i+2], s16(v))
 	}
 	return dst
 }
 
-// appendInterleavedS16 appends two equal-length channels (L, R) of S32P
-// output as interleaved little-endian S16: L0,R0,L1,R1,... matching the
-// oracle's s16le channel order.
+// appendInterleavedS16 appends two equal-length channels (L, R) of time samples as
+// interleaved little-endian S16: L0,R0,L1,R1,... matching the oracle's s16le
+// channel order.
 func appendInterleavedS16(dst []byte, l, r []int32) []byte {
 	n := min(len(l), len(r))
 	dst, idx := growS16(dst, 2*n)
-	for i := range n {
-		sl := uint16(int16(l[i] >> 16))
-		dst[idx] = byte(sl)
-		dst[idx+1] = byte(sl >> 8)
-		sr := uint16(int16(r[i] >> 16))
-		dst[idx+2] = byte(sr)
-		dst[idx+3] = byte(sr >> 8)
-		idx += 4
+	b := dst[idx:]
+	r = r[:n]
+	for i, v := range l[:n] {
+		binary.LittleEndian.PutUint32(b[4*i:4*i+4], uint32(s16(v))|uint32(s16(r[i]))<<16)
 	}
 	return dst
 }

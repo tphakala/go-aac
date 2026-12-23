@@ -51,7 +51,7 @@ func TestReaderOverread(t *testing.T) {
 	}
 	// Peeking past the end is legal and returns zero bits (the C reader
 	// sits inside its zero-initialized padding there).
-	if got := r.Peek(16); got != 0 {
+	if got := r.Peek(32); got != 0 {
 		t.Fatalf("Peek past end = %#x, want 0", got)
 	}
 	if err := r.Err(); err != nil {
@@ -110,6 +110,29 @@ func TestReaderRoundTrip(t *testing.T) {
 		}
 		if err := r.Err(); err != nil {
 			t.Fatalf("trial %d: %v", trial, err)
+		}
+	}
+}
+
+// TestWindow compares the 57 valid bits of Window with the buffer read bit by bit,
+// at every position up to and past the end and for every length of the tail.
+func TestWindow(t *testing.T) {
+	for size := range 20 {
+		buf := make([]byte, size)
+		for i := range buf {
+			buf[i] = byte(0xb7*i + 0x95)
+		}
+		for pos := range 8*size + 70 {
+			var want uint64
+			for i := pos; i < pos+57; i++ {
+				want <<= 1
+				if i < 8*size {
+					want |= uint64(buf[i/8] >> (7 - i%8) & 1)
+				}
+			}
+			if got := Window(buf, pos) >> 7; got != want {
+				t.Fatalf("%d bytes, position %d: %#x, want %#x", size, pos, got, want)
+			}
 		}
 	}
 }

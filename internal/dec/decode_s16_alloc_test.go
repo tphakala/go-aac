@@ -11,8 +11,8 @@ import (
 )
 
 // splitADTSFrames splits a raw ADTS byte stream into its constituent frames.
-func splitADTSFrames(t *testing.T, data []byte) [][]byte {
-	t.Helper()
+func splitADTSFrames(tb testing.TB, data []byte) [][]byte {
+	tb.Helper()
 	var frames [][]byte
 	for pos := 0; pos < len(data); {
 		sync := FindSync(data, pos)

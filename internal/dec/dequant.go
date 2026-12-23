@@ -36,27 +36,11 @@ func lcgRandom(prev int32) int32 {
 	return int32(uint32(prev)*1664525 + 1013904223)
 }
 
-// vectorPow43 dequantizes the magnitude of each quantized coefficient through
-// the cube-root table. Mirrors vector_pow43 (aacdec_fixed_dequant.h:37-49
-// @ d09d5afc3a): coef = sign(x) * ff_cbrt_tab_fixed[|x| & 8191]. The C runs in
-// place; the port reads src (D0's raw quantized ints, with pulses already
-// applied) and writes dst (the dequantized spectrum).
-func vectorPow43(dst, src []int32) {
-	cbrt := tables.CbrtTabFixed
-	dst = dst[:len(src)]
-	for i, x := range src {
-		if x < 0 {
-			dst[i] = -cbrt[(-x)&8191]
-		} else {
-			dst[i] = cbrt[x&8191]
-		}
-	}
-}
-
 // subbandScale applies the integer scalefactor exponent to a dequantized band.
-// Mirrors subband_scale (aacdec_fixed_dequant.h:57-87 @ d09d5afc3a). offset is
-// 34 for the main dequant pass and 23 for intensity stereo. src and dst may be
-// the same slice (the dequant pass calls it in place).
+// Mirrors subband_scale (aacdec_fixed_dequant.h:57-87 @ d09d5afc3a). Intensity
+// stereo calls it, with offset 23. The C calls it with 34 for the tonal bands as
+// well, which dequantBand does in one pass; the tests use it that way, in place, as
+// the reference for dequantBand.
 func subbandScale(dst, src []int32, scale, offset, length int) {
 	var ssign int32 = 1
 	if scale < 0 {
@@ -95,6 +79,48 @@ func subbandScale(dst, src []int32, scale, offset, length int) {
 		// (|scale|>>2) <= -32). This module's encoder writes one only for a pair
 		// too quiet to hear, or for audio far above full scale. Preserve the no-op.
 	}
+}
+
+// dequantBand dequantizes one tonal band: it looks up the cube-root magnitude of
+// each quantized coefficient and applies the scalefactor exponent, in one pass.
+// Mirrors vector_pow43 followed by subband_scale with offset 34
+// (aacdec_fixed_dequant.h:37-87 @ d09d5afc3a):
+//
+//	coef = sign(x) * ff_cbrt_tab_fixed[|x| & 8191], then subband_scale(coef)
+//
+// scale is a tonal sce.SF value, 0 down to -255, so the ssign of subband_scale is
+// -1 in every arm that uses it. All conversions to int32 wrap like the C's.
+// TestDequantBand compares it with the two C functions over that whole range.
+func dequantBand(dst, src []int32, scale int) {
+	cbrt := (*[8192]int32)(tables.CbrtTabFixed)
+	c := int64(exp2tab[-scale&3])
+	dst = dst[:len(src)]
+	switch s := 34 - (-scale >> 2); {
+	case s > 31:
+		clear(dst)
+	case s > 0:
+		round := int32(1) << (s - 1)
+		for i, x := range src {
+			dst[i] = -((int32((int64(pow43(cbrt, x))*c)>>32) + round) >> (s & 31))
+		}
+	case s > -32:
+		sh := uint(s+32) & 63
+		round := int64(1) << (sh - 1)
+		for i, x := range src {
+			dst[i] = -int32((int64(pow43(cbrt, x))*c + round) >> sh)
+		}
+	default:
+		// The no-op arm of subband_scale. No tonal scalefactor reaches it.
+		for i, x := range src {
+			dst[i] = pow43(cbrt, x)
+		}
+	}
+}
+
+// pow43 is one coefficient of vector_pow43.
+func pow43(cbrt *[8192]int32, x int32) int32 {
+	m := x >> 31
+	return (cbrt[uint32((x^m)-m)&8191] ^ m) - m
 }
 
 // noiseScale scales a PNS noise band by its energy and scalefactor. Mirrors
@@ -244,8 +270,7 @@ func (d *Decoder) dequant(sce *SCE) {
 					base := coefBase + group*128 + int(offsets[i])
 					dst := coeffs[base : base+offLen]
 					src := qcoefs[base : base+offLen]
-					vectorPow43(dst, src)
-					subbandScale(dst, dst, int(sce.SF[idx]), 34, offLen)
+					dequantBand(dst, src, int(sce.SF[idx]))
 				}
 			}
 		}

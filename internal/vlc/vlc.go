@@ -92,21 +92,24 @@ func New(lengths []uint8, codes []uint32, syms []uint16) *Table {
 // input, or past the end of the buffer where peeks return zeros); the
 // caller turns that into an invalid-data error. Overreads latch r.Err.
 func (t *Table) Decode(r *bits.Reader) (sym uint32, ok bool) {
-	e := t.entries[r.Peek(rootBits)]
-	if e.n > 0 {
-		r.Skip(int(e.n))
-		return e.sym, true
+	sym, n := t.Lookup(bits.Window(r.Bytes(), r.Pos()))
+	r.Skip(n)
+	return sym, n != 0
+}
+
+// Lookup decodes the codeword at the top of w and returns its symbol and length.
+// The length is 0 if the top bits are not a codeword of this book. The longest
+// codeword of any book here is 19 bits; bits.Window provides 57.
+func (t *Table) Lookup(w uint64) (sym uint32, n int) {
+	e := t.entries[w>>(64-rootBits)]
+	if e.n >= 0 {
+		return e.sym, int(e.n)
 	}
+	e = t.entries[e.sym+uint32(w<<rootBits>>(uint(int(e.n))&63))]
 	if e.n == 0 {
-		return 0, false
+		return 0, 0
 	}
-	r.Skip(rootBits)
-	e = t.entries[e.sym+r.Peek(int(-e.n))]
-	if e.n <= 0 {
-		return 0, false
-	}
-	r.Skip(int(e.n))
-	return e.sym, true
+	return e.sym, rootBits + int(e.n)
 }
 
 // Spectral holds the decoding tables for the 11 spectral codebooks,

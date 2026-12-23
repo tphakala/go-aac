@@ -20,6 +20,12 @@ import (
 // Every swb width in the offset tables is a positive multiple of 4, the
 // invariant the C's do-while quad/pair loops rely on; the slice-bounded
 // loops here consume identical codeword counts under that invariant.
+//
+// Like the C between OPEN_READER and CLOSE_READER, the band loops keep the bit
+// position in a local: they take it and return it, and load one window per codeword,
+// which covers the sign bits and escapes as well. It may run past the end of the
+// buffer, where the window is zero. The Reader moves once, after the last band, and
+// latches the overread then; on an error it does not move, and the caller drops it.
 func decodeSpectrum(r *bits.Reader, sce *SCE, pulse *Pulse) error {
 	ics := &sce.ICS
 	coefs := &sce.QCoefs
@@ -28,6 +34,7 @@ func decodeSpectrum(r *bits.Reader, sce *SCE, pulse *Pulse) error {
 		coefs[i] = 0
 	}
 
+	buf, pos := r.Bytes(), r.Pos()
 	coefBase := 0
 	idx := 0
 	for g := range ics.NumWindowGroups {
@@ -46,15 +53,15 @@ func decodeSpectrum(r *bits.Reader, sce *SCE, pulse *Pulse) error {
 				var err error
 				switch cbtM1 >> 1 {
 				case 0: // codebooks 1-2: signed quads
-					err = decodeSQuad(r, tab, band)
+					pos, err = decodeSQuad(buf, pos, tab, band)
 				case 1: // codebooks 3-4: unsigned quads with sign bits
-					err = decodeUQuad(r, tab, band)
+					pos, err = decodeUQuad(buf, pos, tab, band)
 				case 2: // codebooks 5-6: signed pairs
-					err = decodeSPair(r, tab, band)
+					pos, err = decodeSPair(buf, pos, tab, band)
 				case 3, 4: // codebooks 7-10: unsigned pairs with sign bits
-					err = decodeUPair(r, tab, band)
+					pos, err = decodeUPair(buf, pos, tab, band)
 				default: // codebook 11: escape pairs
-					err = decodeEscape(r, tab, band)
+					pos, err = decodeEscape(buf, pos, tab, band)
 				}
 				if err != nil {
 					return err
@@ -63,6 +70,7 @@ func decodeSpectrum(r *bits.Reader, sce *SCE, pulse *Pulse) error {
 		}
 		coefBase += gLen << 7
 	}
+	r.Skip(pos - r.Pos())
 
 	if pulse != nil {
 		applyPulses(sce, pulse)
@@ -72,126 +80,124 @@ func decodeSpectrum(r *bits.Reader, sce *SCE, pulse *Pulse) error {
 
 // decodeSQuad mirrors the case 0 loop with DEC_SQUAD
 // (aacdec_proc_template.c / aacdec_fixed_dequant.h @ d09d5afc3a).
-func decodeSQuad(r *bits.Reader, tab *vlc.Table, out []int32) error {
-	for cf := 0; cf < len(out); cf += 4 {
-		cbIdx, ok := tab.Decode(r)
-		if !ok {
-			return fmt.Errorf("%w: bad spectral code", ErrInvalidData)
+func decodeSQuad(buf []byte, pos int, tab *vlc.Table, out []int32) (int, error) {
+	for ; len(out) >= 4; out = out[4:] {
+		sym, n := tab.Lookup(bits.Window(buf, pos))
+		if n == 0 {
+			return 0, errSpectralCode()
 		}
-		out[cf+0] = int32(cbIdx&3) - 1
-		out[cf+1] = int32(cbIdx>>2&3) - 1
-		out[cf+2] = int32(cbIdx>>4&3) - 1
-		out[cf+3] = int32(cbIdx>>6&3) - 1
+		pos += n
+		out[0] = int32(sym&3) - 1
+		out[1] = int32(sym>>2&3) - 1
+		out[2] = int32(sym>>4&3) - 1
+		out[3] = int32(sym>>6&3) - 1
 	}
-	return nil
+	return pos, nil
 }
 
-// decodeUQuad mirrors the case 1 loop with DEC_UQUAD @ d09d5afc3a. The C
-// hands DEC_UQUAD the full 32-bit cache; only the top nnz bits are ever
-// examined for non-zero values (zero values multiply whatever bit is at
-// the top), so reading exactly nnz bits MSB-aligned is value-identical.
-func decodeUQuad(r *bits.Reader, tab *vlc.Table, out []int32) error {
-	for cf := 0; cf < len(out); cf += 4 {
-		cbIdx, ok := tab.Decode(r)
-		if !ok {
-			return fmt.Errorf("%w: bad spectral code", ErrInvalidData)
+// decodeUQuad mirrors the case 1 loop with DEC_UQUAD @ d09d5afc3a. Bits 12 to 15 of
+// the symbol flag the nonzero values, which are the ones with a sign bit.
+func decodeUQuad(buf []byte, pos int, tab *vlc.Table, out []int32) (int, error) {
+	for ; len(out) >= 4; out = out[4:] {
+		w := bits.Window(buf, pos)
+		sym, n := tab.Lookup(w)
+		if n == 0 {
+			return 0, errSpectralCode()
 		}
-		nnz := int(cbIdx >> 8 & 15)
-		var sign uint32
-		if nnz > 0 {
-			sign = r.Read(nnz) << (32 - nnz)
-		}
-		nz := cbIdx >> 12
-		for j := range 4 {
-			out[cf+j] = int32(cbIdx>>(2*j)&3) * (1 + (int32(sign)>>31)*2)
-			if j < 3 {
-				sign <<= nz & 1
-				nz >>= 1
-			}
-		}
+		pos += n + int(sym>>8&15)
+		sign := w << uint(n&63)
+		nz := sym >> 12
+		out[0] = negIf(int32(sym&3), sign)
+		sign <<= nz & 1
+		out[1] = negIf(int32(sym>>2&3), sign)
+		sign <<= nz >> 1 & 1
+		out[2] = negIf(int32(sym>>4&3), sign)
+		sign <<= nz >> 2 & 1
+		out[3] = negIf(int32(sym>>6&3), sign)
 	}
-	return nil
+	return pos, nil
 }
+
+// negIf returns -v if the top bit of sign is set, else v.
+func negIf(v int32, sign uint64) int32 {
+	m := int32(int64(sign) >> 63)
+	return (v ^ m) - m
+}
+
+func errSpectralCode() error { return fmt.Errorf("%w: bad spectral code", ErrInvalidData) }
 
 // decodeSPair mirrors the case 2 loop with DEC_SPAIR @ d09d5afc3a.
-func decodeSPair(r *bits.Reader, tab *vlc.Table, out []int32) error {
-	for cf := 0; cf < len(out); cf += 2 {
-		cbIdx, ok := tab.Decode(r)
-		if !ok {
-			return fmt.Errorf("%w: bad spectral code", ErrInvalidData)
+func decodeSPair(buf []byte, pos int, tab *vlc.Table, out []int32) (int, error) {
+	for ; len(out) >= 2; out = out[2:] {
+		sym, n := tab.Lookup(bits.Window(buf, pos))
+		if n == 0 {
+			return 0, errSpectralCode()
 		}
-		out[cf+0] = int32(cbIdx&15) - 4
-		out[cf+1] = int32(cbIdx>>4&15) - 4
+		pos += n
+		out[0] = int32(sym&15) - 4
+		out[1] = int32(sym>>4&15) - 4
 	}
-	return nil
+	return pos, nil
 }
 
-// decodeUPair mirrors the case 3/4 loop with DEC_UPAIR @ d09d5afc3a,
-// including the packed shift (cb_idx >> 12) that aligns a lone
-// first-value sign bit to bit 1.
-func decodeUPair(r *bits.Reader, tab *vlc.Table, out []int32) error {
-	for cf := 0; cf < len(out); cf += 2 {
-		cbIdx, ok := tab.Decode(r)
-		if !ok {
-			return fmt.Errorf("%w: bad spectral code", ErrInvalidData)
+// decodeUPair mirrors the case 3/4 loop with DEC_UPAIR @ d09d5afc3a. The sign bit
+// of the second value follows that of the first one if both are nonzero.
+func decodeUPair(buf []byte, pos int, tab *vlc.Table, out []int32) (int, error) {
+	for ; len(out) >= 2; out = out[2:] {
+		w := bits.Window(buf, pos)
+		sym, n := tab.Lookup(w)
+		if n == 0 {
+			return 0, errSpectralCode()
 		}
-		nnz := int(cbIdx >> 8 & 15)
-		var sign uint32
-		if nnz > 0 {
-			sign = r.Read(nnz) << (cbIdx >> 12)
-		}
-		out[cf+0] = int32(cbIdx&15) * (1 - int32(sign&0xFFFFFFFE))
-		out[cf+1] = int32(cbIdx>>4&15) * (1 - int32(sign&1)*2)
+		nnz := int(sym >> 8 & 15)
+		pos += n + nnz
+		sign := w << uint(n&63)
+		out[0] = negIf(int32(sym&15), sign)
+		out[1] = negIf(int32(sym>>4&15), sign<<(uint(nnz)>>1&1))
 	}
-	return nil
+	return pos, nil
 }
 
 // decodeEscape mirrors the default (ESC) loop @ d09d5afc3a: N leading
 // ones, a zero, then N+4 explicit bits; total escape length must stay
-// under 22 bits, so N > 8 is invalid data.
-func decodeEscape(r *bits.Reader, tab *vlc.Table, out []int32) error {
-	for cf := 0; cf < len(out); cf += 2 {
-		cbIdx, ok := tab.Decode(r)
-		if !ok {
-			return fmt.Errorf("%w: bad spectral code", ErrInvalidData)
+// under 22 bits, so N > 8 is invalid data. One window holds a whole pair: a
+// codeword of at most 12 bits, two signs and two escapes of 21 bits are 56 bits.
+func decodeEscape(buf []byte, pos int, tab *vlc.Table, out []int32) (int, error) {
+	for ; len(out) >= 2; out = out[2:] {
+		w := bits.Window(buf, pos)
+		sym, n := tab.Lookup(w)
+		if n == 0 {
+			return 0, errSpectralCode()
 		}
-		if cbIdx == 0 {
-			out[cf+0] = 0
-			out[cf+1] = 0
+		pos += n
+		if sym == 0 {
+			out[0] = 0
+			out[1] = 0
 			continue
 		}
-		nnz := int(cbIdx >> 12)
-		nzt := cbIdx >> 8
-		signBits := r.Read(nnz) << (32 - nnz)
+		nnz := sym >> 12
+		pos += int(nnz)
+		sign := w << uint(n&63)
+		w = sign << (nnz & 3)
 		for j := range 2 {
-			if nzt&(1<<j) != 0 {
-				b := mbits.LeadingZeros32(^r.Peek(32))
+			v := int32(sym >> (4 * j) & 15)
+			if sym>>(8+j)&1 != 0 {
+				b := mbits.LeadingZeros64(^w)
 				if b > 8 {
-					return fmt.Errorf("%w: spectral data ESC overflow",
+					return 0, fmt.Errorf("%w: spectral data ESC overflow",
 						ErrInvalidData)
 				}
-				r.Skip(b + 1)
-				b += 4
-				n := int32(1)<<b + int32(r.Read(b))
-				if signBits&(1<<31) != 0 {
-					n = -n
-				}
-				out[cf+j] = n
-				signBits <<= 1
-			} else {
-				v := int32(cbIdx & 15)
-				if signBits&(1<<31) != 0 {
-					v = -v
-				}
-				out[cf+j] = v
-				if v != 0 {
-					signBits <<= 1
-				}
+				v = int32(1)<<(b+4) + int32(w<<uint(b+1)>>uint(60-b))
+				w <<= uint(2*b+5) & 63
+				pos += 2*b + 5
 			}
-			cbIdx >>= 4
+			out[j] = negIf(v, sign)
+			if v != 0 {
+				sign <<= 1
+			}
 		}
 	}
-	return nil
+	return pos, nil
 }
 
 // applyPulses adds pulse amplitudes to the quantized coefficients.

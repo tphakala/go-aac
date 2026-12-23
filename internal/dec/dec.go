@@ -143,7 +143,8 @@ type SCE struct {
 	// IMDCT consumes (the C dequantizes coeffs in place; D2 wires QCoefs
 	// -> Coeffs). Saved mirrors SingleChannelElement.saved_fixed[1536]
 	// (LC uses the first 512 entries); Output holds the frame's 1024
-	// time-domain samples (the C writes them into the AVFrame buffer).
+	// time-domain samples before clip_output, which s16 applies (the C clips
+	// them in the AVFrame buffer).
 	Coeffs [1024]int32
 	Saved  [1536]int32
 	Output [1024]int32

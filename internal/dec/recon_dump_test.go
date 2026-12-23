@@ -24,6 +24,14 @@ func writeCoefRow(b *strings.Builder, tag string, v []int32) {
 	b.WriteByte('\n')
 }
 
+func clipped(ch []int32) []int32 {
+	out := make([]int32, len(ch))
+	for i, v := range ch {
+		out[i] = clipOutput(v)
+	}
+	return out
+}
+
 // goTablesDump regenerates tools/cdec2's "tables" dump: the cbrt fixed table
 // and the fixed_sqrt probe, validated once against the oracle (the real-C
 // arbiter for the computed cbrt table and the integer sqrt).
@@ -107,11 +115,11 @@ func goD2Dump(t *testing.T, data []byte, raw bool, asc []byte) string {
 				fmt.Fprintf(&b, "SPEC f=%d t=%d id=%d ch=%d\n", f, ty, id, ch)
 				writeCoefRow(&b, "C", coeffs)
 			},
-			postClip: func(ty, id int, isCPE bool, ch0, ch1 []int32) {
+			postIMDCT: func(ty, id int, isCPE bool, ch0, ch1 []int32) {
 				fmt.Fprintf(&b, "PCM f=%d t=%d id=%d n=%d\n", f, ty, id, 1024)
-				writeCoefRow(&b, "L", ch0[:1024])
+				writeCoefRow(&b, "L", clipped(ch0))
 				if isCPE {
-					writeCoefRow(&b, "R", ch1[:1024])
+					writeCoefRow(&b, "R", clipped(ch1))
 				}
 			},
 		}
@@ -202,7 +210,7 @@ func TestReconStreamsVsC(t *testing.T) {
 }
 
 // BenchmarkReconstruct measures the D2 reconstruction throughput on one stream
-// (DecodeFrame parse + reconstruct, no dump), reported per frame.
+// (AppendS16, no dump), reported per frame.
 func BenchmarkReconstruct(b *testing.B) {
 	dir := os.Getenv("D2_CORPUS")
 	if dir == "" {
@@ -216,34 +224,21 @@ func BenchmarkReconstruct(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	// Pre-split frames.
-	var frames [][]byte
-	for pos := 0; pos < len(data); {
-		sync := FindSync(data, pos)
-		if sync < 0 {
-			break
-		}
-		pos = sync
-		hdr, err := ParseADTS(bits.NewReader(data[pos:]))
-		if err != nil || pos+hdr.FrameLength > len(data) {
-			break
-		}
-		frames = append(frames, data[pos:pos+hdr.FrameLength])
-		pos += hdr.FrameLength
-	}
+	frames := splitADTSFrames(b, data)
 	if len(frames) == 0 {
 		b.Fatal("no valid ADTS frames found")
 	}
 	b.ReportAllocs()
 	b.ResetTimer()
 	total := 0
+	var pcm []byte
 	for b.Loop() {
 		d := NewADTS()
 		for _, f := range frames {
-			if err := d.DecodeFrame(f); err != nil {
-				b.Fatalf("DecodeFrame: %v", err)
+			var err error
+			if pcm, _, err = d.AppendS16(pcm[:0], f); err != nil {
+				b.Fatalf("AppendS16: %v", err)
 			}
-			d.reconstruct(nil)
 		}
 		total += len(frames)
 	}

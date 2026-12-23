@@ -246,6 +246,9 @@ jobs:
         run: scripts/fuzz-smoke.sh FuzzParseASC ./internal/dec/ 15
       - name: Fuzz frame decode
         run: scripts/fuzz-smoke.sh FuzzDecodeFrame ./internal/dec/ 20
+      # The spectral band decoders against a bit-at-a-time reference.
+      - name: Fuzz spectral band differential
+        run: scripts/fuzz-smoke.sh FuzzSpectralBandEquiv ./internal/dec/ 20
       - name: Fuzz public stream decode
         run: scripts/fuzz-smoke.sh FuzzDecodeStream ./pcm/ 20
 
