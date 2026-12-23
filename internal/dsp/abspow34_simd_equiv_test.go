@@ -129,7 +129,7 @@ func modRange(v, n int) int {
 
 // FuzzAbsPow34Equiv drives the size the fixed grid only samples and asserts the
 // dispatched AbsPow34 stays bit-identical to absPow34Scalar, so CI grows one
-// fuzz step like FuzzNMRTrellisStep. Finite inputs only, for the reason in the
+// fuzz step like FuzzNMRSolveEquiv. Finite inputs only, for the reason in the
 // file comment.
 func FuzzAbsPow34Equiv(f *testing.F) {
 	f.Add(0, int64(1))
