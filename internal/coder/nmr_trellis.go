@@ -2,56 +2,148 @@
 
 package coder
 
-// nmrPadLen is the worst-case length of the padded dpp signal; the +Inf
-// template nmrInfPad (nmr_trellis_simd.go) must cover all of it.
-const nmrPadLen = 3*NMRNCand - 2
+import (
+	"math/bits"
+	"slices"
 
-// nmrTrellisScratch is per-encoder scratch for the SIMD trellis kernel
-// (internal/coder/nmr_trellis_simd.go). It is sized for the worst case after
-// the offset window is clipped to what any valid (o, op) pair can reach (see
-// nmrTrellisGeom): the shared kernel spans at most 2*NMRNCand-1 lamsf entries
-// and each +Inf pad is at most NMRNCand-1 wide, so the padded signal fits in
-// 3*NMRNCand-2. The zero value is valid: the wrapper writes every cell it reads
-// within a single call, so the struct-zeroing reset of NMRState
-// (internal/enc/encoder.go) cannot leave a stale 0 that would win an argmin.
-// The noasm (scalar) build never touches these fields.
+	"github.com/tphakala/go-aac/internal/fmath"
+	"github.com/tphakala/go-aac/internal/tables"
+)
+
+const (
+	nmrSfDiffs  = 2*ScaleMaxDiff + 1 // legal scalefactor differences, -60..60
+	nmrTransPad = 2*NMRNCand - 1     // +Inf entries around every phase of the table
+	nmrTransLen = nmrSfDiffs + nmrCoarse - 1 + (nmrCoarse+1)*nmrTransPad
+)
+
+// nmrTransWindow is one transition's view of the cost table: entry
+// NMRNCand-1+(o-op) is the cost of moving from candidate op to candidate o. It
+// covers every pair of candidates, with +Inf for a difference the bitstream
+// cannot code.
+type nmrTransWindow = [2*NMRNCand - 1]float32
+
+// nmrTrellisScratch is the working memory of nmrSolve. Every solve writes the
+// cells it reads, so its content never carries over.
 type nmrTrellisScratch struct {
-	vals [NMRNCand]float32       // per-row argmin cost from MinIdxOfSumRows
-	idxs [NMRNCand]int32         // per-row argmin index from MinIdxOfSumRows
-	kern [2*NMRNCand - 1]float32 // materialised transition kernel a[i]
-	padk [nmrPadLen]float32      // +Inf-padded dpp signal (the k argument)
+	dp    [128][NMRNCand]float32 // node cost plus best, per step and candidate
+	best  [128][NMRNCand]float32 // cheapest way into the candidate
+	trans nmrTransTable
 }
 
-// trellisGeom is the clipped window geometry the SIMD trellis wrapper
-// maps onto f32.MinIdxOfSumRows.
-type trellisGeom struct {
-	dLo, dHi          int // clipped offset range, d = o - op in [dLo, dHi]
-	kernLen           int // kernel length, dHi - dLo + 1
-	padFront, padBack int // count of +Inf pad entries before/after dpp in k
-	basep             int // the base argument passed to f32.MinIdxOfSumRows
+// nmrTransTable holds the costs of all transitions of one solve. A transition
+// between two bands moves the scalefactor by a fixed base plus (o-op)*step, so
+// the costs it can use are every step-th one of the nmrSfDiffs legal ones: one
+// of step phases of at most nq entries. The phases are stored one after another
+// with nmrTransPad entries of +Inf between them and at both ends, so that every
+// transition reads a contiguous window. Call reset, then setLambda, before
+// window.
+type nmrTransTable struct {
+	cost   [nmrTransLen]float32
+	step   int
+	shift  int // log2(step)
+	stride int // from one phase to the next, nq + nmrTransPad
 }
 
-// nmrTrellisGeom returns the clipped Viterbi window geometry the SIMD
-// trellis wrapper maps onto f32.MinIdxOfSumRows, for step > 0 only (the wrapper
-// delegates step <= 0 to the scalar kernel). It reproduces
-// nmrTrellisStepScalar's per-call offset bounds, then clips them to
-// [-(nPrev-1), nCur-1], the widest d = o-op any valid (o, op) pair can produce.
-// Clipping drops only offsets no row could use (proved in the plan and pinned
-// by the geometry test), so it changes no result while bounding the kernel by
-// 2*NMRNCand-1 and each pad by NMRNCand-1. kernLen <= 0 means no row has a
-// genuine candidate; every row then takes the MaxFloat32 sentinel path.
-func nmrTrellisGeom(nCur, nPrev, base, step, mdiff int) trellisGeom {
-	loOff := ceilDiv(-mdiff-base, step)
-	hiOff := floorDiv(mdiff-base, step)
-	dHi := min(hiOff, nCur-1)
-	dLo := max(loOff, -(nPrev - 1))
-	padFront := max(0, dHi)
-	return trellisGeom{
-		dLo:      dLo,
-		dHi:      dHi,
-		kernLen:  dHi - dLo + 1,
-		padFront: padFront,
-		padBack:  max(0, nCur-nPrev-dLo),
-		basep:    padFront - dHi,
+// nmrInfTemplate is copied over the table to set its padding.
+var nmrInfTemplate = slices.Repeat([]float32{fmath.Inf32()}, nmrTransLen)
+
+// reset lays the table out for step, a power of two up to nmrCoarse, and sets
+// the padding.
+func (t *nmrTransTable) reset(step int) {
+	t.step = step
+	t.shift = bits.TrailingZeros(uint(step))
+	t.stride = (nmrSfDiffs+step-1)>>t.shift + nmrTransPad
+	copy(t.cost[:nmrTransPad+step*t.stride], nmrInfTemplate)
+}
+
+// setLambda fills the phases with the scalefactor costs at lam.
+func (t *nmrTransTable) setLambda(lam float32) {
+	for p := range t.step {
+		row := t.cost[nmrTransPad+p*t.stride:][:t.stride-nmrTransPad]
+		j := 0
+		for i := p; i < nmrSfDiffs; i += t.step {
+			row[j] = lam * float32(tables.ScalefactorBits[i])
+			j++
+		}
 	}
+}
+
+// windowStart returns where the window of a transition begins, base being the
+// first scalefactor of the band minus that of the previous one. A base too far
+// out for any pair of candidates gets a window that holds only padding.
+func (t *nmrTransTable) windowStart(base int) int {
+	d := base + ScaleMaxDiff
+	return (d&(t.step-1))*t.stride + clip(d>>t.shift+NMRNCand, 0, t.stride)
+}
+
+func (t *nmrTransTable) window(start int) *nmrTransWindow {
+	return (*nmrTransWindow)(t.cost[start:])
+}
+
+// nmrTrellisFwd runs one forward step of the trellis, from the nPrev
+// candidates of the previous band to the nCur candidates of this one:
+//
+//	best[o] = min(MaxFloat32, min over op < nPrev of prev[op] + tr[o-op])
+//	dst[o]  = (nd[o] + lam*nb[o]) + best[o] if best[o] < MaxFloat32, else MaxFloat32
+//
+// with tr[o-op] standing for entry NMRNCand-1+(o-op) of the window. Mirrors
+// aacencdsp.c:nmr_trellis_step_c @ d09d5afc3a in result, not in loop order: the
+// +Inf entries replace its range test, and nmrTrellisPrev finds the
+// back-pointer afterwards, for the one path that is read. Both counts must be
+// in 1..NMRNCand, and no input that is read may be NaN.
+//
+// The entries of dst and best from nCur up are undefined afterwards, and
+// prev[nPrev] may be overwritten (see nmrTrellisFwdAsm).
+func nmrTrellisFwd(dst, best, prev, nd *[NMRNCand]float32, nb *[NMRNCand]int32,
+	tr *nmrTransWindow, nCur, nPrev int, lam float32) {
+	// The kernels check no bounds, so a count outside 1..NMRNCand panics here.
+	_, _ = dst[nCur-1], prev[nPrev-1]
+	if nmrTrellisKernelOK {
+		nmrTrellisFwdAsm(&dst[0], &best[0], &prev[0], &nd[0], &nb[0], &tr[NMRNCand-1], nCur, nPrev, lam)
+		return
+	}
+	nmrTrellisFwdScalar(dst, best, prev, nd, nb, tr, nCur, nPrev, lam)
+}
+
+// nmrTrellisFwdScalar is the reference form of the step. The conversion around
+// the product keeps the multiply and the add separately rounded; without it
+// the compiler may fuse them.
+func nmrTrellisFwdScalar(dst, best, prev, nd *[NMRNCand]float32, nb *[NMRNCand]int32,
+	tr *nmrTransWindow, nCur, nPrev int, lam float32) {
+	p := prev[:nPrev]
+	for o := range nCur {
+		m := float32(fmath.MaxFloat32)
+		w := tr[NMRNCand+o-nPrev:][:nPrev] // op rises as the entry falls
+		j := len(w) - 1
+		for _, v := range p {
+			if c := v + w[j]; c < m {
+				m = c
+			}
+			j--
+		}
+		best[o] = m
+		if m < fmath.MaxFloat32 {
+			node := nd[o] + float32(lam*float32(nb[o]))
+			dst[o] = node + m
+		} else {
+			dst[o] = fmath.MaxFloat32
+		}
+	}
+}
+
+// nmrTrellisPrev returns the back-pointer of candidate o: the lowest op whose
+// cost equals m, the minimum the forward step stored in best[o], or 0 when no
+// candidate reaches o. The lowest op is the one the C keeps on a tie. The scan
+// covers the whole row because a fixed length needs no bounds checks; it stops
+// before the undefined entries, since m is the cost of one of the candidates.
+func nmrTrellisPrev(prev *[NMRNCand]float32, m float32, tr *nmrTransWindow, o int) int {
+	if m < fmath.MaxFloat32 {
+		w := (*[NMRNCand]float32)(tr[o:])
+		for op := range prev {
+			if prev[op]+w[NMRNCand-1-op] == m {
+				return op
+			}
+		}
+	}
+	return 0
 }

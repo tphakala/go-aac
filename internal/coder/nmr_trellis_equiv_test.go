@@ -7,13 +7,10 @@ import (
 	"testing"
 
 	"github.com/tphakala/go-aac/internal/fmath"
+	"github.com/tphakala/go-aac/internal/tables"
 )
 
-// nmrTrellisStepRef is nmr_trellis_step_c @ d09d5afc3a transcribed
-// statement for statement, and is the form nmrTrellisStep carried before the
-// window was turned into computed loop bounds. It exists so the optimised
-// kernel has something to be differentially checked against; keep it in
-// lockstep with the C, never with nmrTrellisStep.
+// nmrTrellisStepRef is nmr_trellis_step_c @ d09d5afc3a transcribed statement for statement.
 func nmrTrellisStepRef(dp []float32, bp []uint8, dpp, node, lamsf []float32,
 	nCur, nPrev, base, step, mdiff int) {
 	for o := range nCur {
@@ -40,258 +37,248 @@ func nmrTrellisStepRef(dp []float32, bp []uint8, dpp, node, lamsf []float32,
 	}
 }
 
-// plantTrellisSentinels seeds dpp with the sentinel shapes the SIMD
-// differential must reconcile byte-for-byte with the scalar, which writes a
-// RAW MaxFloat32 (never node[o]+vals[o], which would overflow to +Inf) whenever
-// no candidate beats the MaxFloat32 incumbent: a lone MaxFloat32 (saturates the
-// one-wide windows the dense base sweep produces at the mdiff edges), a
-// contiguous run long enough to saturate whole windows at the small n values,
-// and a genuine +Inf that must never win (matching the primitive's +Inf pad).
-func plantTrellisSentinels(dpp []float32, rng *rand.Rand) {
-	dpp[rng.Intn(len(dpp))] = fmath.MaxFloat32
-	runStart := rng.Intn(len(dpp))
-	for j := 0; j < 18 && runStart+j < len(dpp); j++ {
-		dpp[runStart+j] = fmath.MaxFloat32
+// nmrSolveRef is nmr_solve @ d09d5afc3a on the reference step; it also returns the last iteration's costs.
+func nmrSolveRef(st *NMRState, blo, bnc []int, step int, act []int, nact, destbits int,
+	chosen []int, loL, hiL float32, iters int) (lam float32, dp [][]float32) {
+	lam = 1
+	dp = make([][]float32, nact)
+	bp := make([][]uint8, nact)
+	for k := range nact {
+		dp[k], bp[k] = make([]float32, bnc[act[k]]), make([]uint8, bnc[act[k]])
 	}
-	dpp[rng.Intn(len(dpp))] = fmath.Inf32()
+	node := make([]float32, NMRNCand)
+	lamsf := make([]float32, 2*ScaleMaxDiff+1)
+	for it := range iters {
+		lam = fmath.Sqrt32(loL * hiL)
+		for i := range lamsf {
+			lamsf[i] = lam * float32(tables.ScalefactorBits[i])
+		}
+		for k := range nact {
+			b := act[k]
+			for o := range bnc[b] {
+				node[o] = st.Nd[b][o] + float32(lam*float32(st.Nb[b][o]))
+			}
+			if k == 0 {
+				copy(dp[0], node)
+				continue
+			}
+			pb := act[k-1]
+			nmrTrellisStepRef(dp[k], bp[k], dp[k-1], node, lamsf, bnc[b], bnc[pb], blo[b]-blo[pb], step, ScaleMaxDiff)
+		}
+		beo, bec := 0, float32(fmath.MaxFloat32)
+		for o, v := range dp[nact-1] {
+			if v < bec {
+				bec, beo = v, o
+			}
+		}
+		chosen[act[nact-1]] = beo
+		for k := nact - 1; k > 0; k-- {
+			chosen[act[k-1]] = int(bp[k][chosen[act[k]]])
+		}
+		total := 0
+		for k := range nact {
+			b := act[k]
+			total += int(st.Nb[b][chosen[b]])
+			if k > 0 {
+				pb := act[k-1]
+				total += scalefactorBits((blo[b] + chosen[b]*step) - (blo[pb] + chosen[pb]*step))
+			}
+		}
+		if it == iters-1 {
+			break
+		}
+		if total > destbits {
+			loL = lam
+		} else {
+			hiL = lam
+		}
+	}
+	return lam, dp
 }
 
-// TestNMRTrellisStepMatchesReference sweeps the kernel's parameter space and
-// asserts bit-identical dp and bp against the straight transcription of the
-// C. The sweep is a cross product of sampled shapes, not an exhaustive proof:
-// it is dense in base, the axis the bounds derivation turns on, and sampled in
-// step, nCur, nPrev and mdiff; the step list covers both signs, zero, and
-// values where the floor/ceil rounding bites.
-//
-// The optimisation only reshapes which op values are visited, so the cases
-// that matter are the window edges (base beyond +/-mdiff, so the range clips
-// or empties), step > 1 (where the floor/ceil rounding of the bounds is
-// load-bearing), and ties in c (where the strict < tie-break has to keep
-// picking the lowest op).
-func TestNMRTrellisStepMatchesReference(t *testing.T) {
-	const maxN = NMRNCand
-	rng := rand.New(rand.NewSource(1))
+const nmrPoison = -1e30 // wins every minimum it is read into
 
-	// Reused across the whole sweep on purpose: a stale value left in the
-	// scratch by one call must never leak into the next (the SIMD wrapper
-	// must write every cell it reads), which the encoder relies on after the
-	// NMRState struct-zeroing reset.
-	var ts nmrTrellisScratch
-
-	lamsf := make([]float32, 2*ScaleMaxDiff+1)
-	dpp := make([]float32, maxN)
-	node := make([]float32, maxN)
-
-	dpGot, dpWant := make([]float32, maxN), make([]float32, maxN)
-	bpGot, bpWant := make([]uint8, maxN), make([]uint8, maxN)
-
-	// A coarse value set makes exact ties common, which is what the
-	// tie-break needs to be exercised by; the random fill covers the rest.
-	fill := func(quantised bool) {
-		for i := range lamsf {
-			if quantised {
-				lamsf[i] = float32(rng.Intn(4)) * 0.5
-			} else {
-				lamsf[i] = rng.Float32() * 10
-			}
+// checkNMRSolve requires nmrSolve to match the C-shaped reference bit for bit.
+func checkNMRSolve(t *testing.T, st *NMRState, blo, bnc []int, step int, act []int, destbits int, loL, hiL float32, iters int) {
+	t.Helper()
+	nact := len(act)
+	for _, b := range act {
+		for o := bnc[b]; o < NMRNCand; o++ {
+			st.Nd[b][o], st.Nb[b][o] = nmrPoison, 0
 		}
-		for i := range dpp {
-			if quantised {
-				dpp[i] = float32(rng.Intn(4)) * 0.5
-				node[i] = float32(rng.Intn(4)) * 0.25
-			} else {
-				dpp[i] = rng.Float32() * 10
-				node[i] = rng.Float32() * 10
-			}
-		}
-		plantTrellisSentinels(dpp, rng)
 	}
+	for k := range min(nact+1, 128) {
+		for o := range st.trellis.dp[k] {
+			st.trellis.dp[k][o] = nmrPoison
+		}
+	}
+	for i := range st.trellis.trans.cost {
+		st.trellis.trans.cost[i] = nmrPoison
+	}
+	var got, want [128]int
+	var c *Coder // nmrSolve does not touch its receiver
+	wantLam, dp := nmrSolveRef(st, blo, bnc, step, act, nact, destbits, want[:], loL, hiL, iters)
+	gotLam := c.nmrSolve(st, blo, bnc, step, act, nact, destbits, got[:], loL, hiL, iters)
+	if math.Float32bits(gotLam) != math.Float32bits(wantLam) {
+		t.Fatalf("lam = %v, want %v", gotLam, wantLam)
+	}
+	for k, row := range dp {
+		for o, v := range row {
+			if g := st.trellis.dp[k][o]; math.Float32bits(g) != math.Float32bits(v) {
+				t.Fatalf("step %d: dp[%d][%d] = %v, want %v (blo %v bnc %v act %v)", step, k, o, g, v, blo, bnc, act)
+			}
+		}
+	}
+	if got != want {
+		t.Fatalf("step %d: chosen %v, want %v (blo %v bnc %v act %v)", step, got[:], want[:], blo, bnc, act)
+	}
+	if nact < 128 {
+		for o, v := range st.trellis.dp[nact] {
+			if v != nmrPoison {
+				t.Fatalf("step %d: solve wrote dp[%d][%d], past its last row (bnc %v)", step, nact, o, bnc)
+			}
+		}
+	}
+}
 
-	// The call sites only ever pass nmrStep (1) or nmrCoarse (8). 0 and the
-	// negative steps are unreachable there, but the computed bounds divide
-	// by step where the C did not, so every sign is swept rather than
-	// reasoned about: a wrong rounding or an unflipped inequality would
-	// otherwise be a silently wrong answer, not a panic.
-	steps := []int{1, 2, 3, 8, 0, -1, -2, -8}
-	mdiffs := []int{0, 1, 7, ScaleMaxDiff}
-	ns := []int{0, 1, 2, 11, 16, 17, 96}
+// fillCurves draws the cost curves of the bands in act. ties draws small
+// multiples of 0.5 with +Inf and MaxFloat32 entries, so exact ties and dead
+// states are common. Otherwise distortion rises and bits fall with o, as in a
+// real curve, so the lambda search moves; one bit count in 16 is above 2^24,
+// where float32(nb) rounds. NaN is not drawn.
+func fillCurves(st *NMRState, bnc, act []int, ties bool, rng *rand.Rand) {
+	for _, b := range act {
+		for o := range bnc[b] {
+			if !ties {
+				st.Nd[b][o] = 2*(float32(o)+rng.Float32()) - 0.5
+				st.Nb[b][o] = int32(20*(bnc[b]-o) + rng.Intn(20))
+				if rng.Intn(16) == 0 {
+					st.Nb[b][o] = 1<<24 + 1 + 2*int32(rng.Intn(8))
+				}
+				continue
+			}
+			st.Nd[b][o] = 0.5 * float32(rng.Intn(4))
+			st.Nb[b][o] = int32(rng.Intn(3))
+			switch rng.Intn(12) {
+			case 0:
+				st.Nd[b][o] = fmath.Inf32()
+			case 1:
+				st.Nd[b][o] = fmath.MaxFloat32
+			}
+		}
+	}
+}
 
-	cases := 0
-	for _, quantised := range []bool{true, false} {
-		for _, step := range steps {
-			// refill per step rather than once per fill mode, so the sweep
-			// does not rest its whole float domain on two fixed data sets
-			fill(quantised)
-			for _, mdiff := range mdiffs {
-				for _, nCur := range ns {
-					for _, nPrev := range ns {
-						// base spans well past +/-mdiff on both sides so the
-						// window clips at each end and empties beyond them.
-						// Walked contiguously on purpose: a stride pins
-						// -mdiff-base to one residue class mod gcd(stride,
-						// step), silently dropping window-edge cases. Which
-						// ones depends on the alignment; stride 2 with step 8
-						// never divides exactly, so the no-rounding edge stops
-						// being tested. Contiguous keeps every residue live for
-						// whatever step a future maintainer adds.
-						for base := -2*ScaleMaxDiff - 3; base <= 2*ScaleMaxDiff+3; base++ {
-							clear(dpGot)
-							clear(dpWant)
-							clear(bpGot)
-							clear(bpWant)
-
-							nmrTrellisStepRef(dpWant, bpWant, dpp, node, lamsf,
-								nCur, nPrev, base, step, mdiff)
-							nmrTrellisStep(dpGot, bpGot, dpp, node, lamsf,
-								nCur, nPrev, base, step, mdiff, &ts)
-							cases++
-
-							for o := range nCur {
-								if math.Float32bits(dpGot[o]) != math.Float32bits(dpWant[o]) ||
-									bpGot[o] != bpWant[o] {
-									t.Fatalf("quantised=%v step=%d mdiff=%d nCur=%d nPrev=%d base=%d o=%d:\n got dp=%v (%#x) bp=%d\nwant dp=%v (%#x) bp=%d",
-										quantised, step, mdiff, nCur, nPrev, base, o,
-										dpGot[o], math.Float32bits(dpGot[o]), bpGot[o],
-										dpWant[o], math.Float32bits(dpWant[o]), bpWant[o])
-								}
-							}
-						}
+// TestNMRSolveTransitions runs two-band solves over every pair from a list of
+// candidate counts, at base offsets on and next to every edge of the
+// +/-ScaleMaxDiff window. The list holds the counts next to the block boundaries
+// of both kernels up to 33, and the two largest; FuzzNMRSolveEquiv has a seed
+// that runs every count.
+func TestNMRSolveTransitions(t *testing.T) {
+	rng := rand.New(rand.NewSource(139))
+	var st NMRState
+	act := []int{0, 1}
+	ns := []int{1, 2, 4, 5, 8, 9, 12, 13, 16, 17, 20, 21, 24, 25, 28, 29, 32, 33, 95, 96}
+	for _, step := range []int{nmrStep, nmrCoarse} {
+		for _, nPrev := range ns {
+			for _, nCur := range ns {
+				// The largest and smallest offsets that leave one pair reachable.
+				up, down := ScaleMaxDiff+step*(nPrev-1), -ScaleMaxDiff-step*(nCur-1)
+				for _, base := range []int{0, 5, -5, 60, 61, -60, -61, up, up + 1, down, down - 1, 255, -255} {
+					for _, lam := range []float32{0, 0.5, 0.37} {
+						bnc := []int{nPrev, nCur}
+						fillCurves(&st, bnc, act, lam != 0.37, rng)
+						checkNMRSolve(t, &st, []int{0, base}, bnc, step, act, 0, lam, lam, 1)
 					}
 				}
 			}
 		}
 	}
-	t.Logf("%d parameter combinations compared", cases)
 }
 
-// TestNMRTrellisStepZeroStep pins the step == 0 case as a named regression:
-// it is the one step value the bounds cannot be divided through for, so it
-// takes its own switch arm. The sweep above covers it too; this spells out
-// the admits-every-op and admits-none halves against a readable base list.
-func TestNMRTrellisStepZeroStep(t *testing.T) {
-	const maxN = 17
-	var ts nmrTrellisScratch
-	lamsf := make([]float32, 2*ScaleMaxDiff+1)
-	for i := range lamsf {
-		lamsf[i] = float32(i) * 0.125
-	}
-	dpp := make([]float32, maxN)
-	node := make([]float32, maxN)
-	for i := range dpp {
-		dpp[i] = float32(i%5) * 0.5
-		node[i] = float32(i%3) * 0.25
-	}
-
-	dpGot, dpWant := make([]float32, maxN), make([]float32, maxN)
-	bpGot, bpWant := make([]uint8, maxN), make([]uint8, maxN)
-
-	// base inside the window admits every op; base outside admits none
-	for _, base := range []int{0, 7, -7, ScaleMaxDiff, -ScaleMaxDiff, ScaleMaxDiff + 1, -ScaleMaxDiff - 1} {
-		nmrTrellisStepRef(dpWant, bpWant, dpp, node, lamsf, maxN, maxN, base, 0, ScaleMaxDiff)
-		nmrTrellisStep(dpGot, bpGot, dpp, node, lamsf, maxN, maxN, base, 0, ScaleMaxDiff, &ts)
-		for o := range maxN {
-			if math.Float32bits(dpGot[o]) != math.Float32bits(dpWant[o]) || bpGot[o] != bpWant[o] {
-				t.Fatalf("step=0 base=%d o=%d: got dp=%v bp=%d, want dp=%v bp=%d",
-					base, o, dpGot[o], bpGot[o], dpWant[o], bpWant[o])
-			}
+// TestNMRTrellisFwdRejectsCounts requires a panic for a candidate count of 0 or
+// above NMRNCand, on either side. The kernels do not check the counts: at
+// nPrev 0 the amd64 loop runs off the row.
+func TestNMRTrellisFwdRejectsCounts(t *testing.T) {
+	var st NMRState
+	s := &st.trellis
+	s.trans.reset(nmrStep)
+	for _, n := range []struct{ cur, prev int }{{0, 1}, {NMRNCand + 1, 1}, {1, 0}, {1, NMRNCand + 1}} {
+		panicked := func() (p bool) {
+			defer func() { p = recover() != nil }()
+			nmrTrellisFwd(&s.dp[1], &s.best[1], &s.dp[0], &st.Nd[1], &st.Nb[1],
+				s.trans.window(s.trans.windowStart(0)), n.cur, n.prev, 1)
+			return false
+		}()
+		if !panicked {
+			t.Fatalf("nCur %d, nPrev %d: no panic", n.cur, n.prev)
 		}
 	}
 }
 
-// TestNMRTrellisStepMaxFloat32Minimum pins the strict limit of the
-// sentinel reconcile: a window whose minimum is exactly MaxFloat32 has no winner, so
-// every row must write dp = MaxFloat32 and bp = 0. A row minimum equal to the
-// limit that was treated as a hit (a <= test, or an argmin kept next to the
-// sentinel) would instead return a back-pointer o-dHi+idx, which is non-zero
-// for most rows; random planting reaches this exact-equality case only by
-// chance.
-func TestNMRTrellisStepMaxFloat32Minimum(t *testing.T) {
-	const maxN = NMRNCand
-	lamsf := make([]float32, 2*ScaleMaxDiff+1) // all zero: c = dpp[op] exactly
-	dpp := make([]float32, maxN)
-	node := make([]float32, maxN)
-	for i := range dpp {
-		dpp[i] = fmath.MaxFloat32
-		node[i] = float32(i%4) * 0.25
-	}
-	shapes := []struct{ nCur, nPrev, base, step int }{
-		{11, 11, 0, 1}, {17, 17, 0, 8}, {96, 96, 5, 1}, {17, 1, 0, 1}, {1, 96, 0, 1},
-	}
-	var ts nmrTrellisScratch
-	for _, sh := range shapes {
-		dp := make([]float32, maxN)
-		bp := make([]uint8, maxN)
-		for o := range bp {
-			bp[o] = 0xff // stale, so a skipped write is visible
+// FuzzNMRSolveEquiv runs whole solves: up to 128 bands, two bytes each
+// (candidate count and first scalefactor), some skipped as PNS bands are.
+func FuzzNMRSolveEquiv(f *testing.F) {
+	bands := func(n int, at func(k int) (count, lo int)) []byte {
+		b := make([]byte, 0, 2*n)
+		for k := range n {
+			count, lo := at(k)
+			b = append(b, byte(count-1), byte(lo))
 		}
-		nmrTrellisStep(dp, bp, dpp, node, lamsf, sh.nCur, sh.nPrev, sh.base, sh.step, ScaleMaxDiff, &ts)
-		for o := range sh.nCur {
-			if dp[o] != fmath.MaxFloat32 || bp[o] != 0 {
-				t.Fatalf("%+v o=%d: got dp=%v bp=%d, want dp=MaxFloat32 bp=0", sh, o, dp[o], bp[o])
-			}
+		return b
+	}
+	fine := func(k int) (count, lo int) { return 14 + k%4, 100 + k*7%23 }
+	f.Add(bands(49, fine), false, false, false, float32(0.1), 6000, uint8(9), int64(1))
+	f.Add(bands(49, fine), false, true, true, float32(0.5), 85, uint8(14), int64(2))                                                            // PNS bands skipped, ties
+	f.Add(bands(112, func(k int) (count, lo int) { return 8 + k%4, 90 + k*11%31 }), true, false, true, float32(0.1), 6126, uint8(13), int64(3)) // iteration 6 costs exactly the budget
+	f.Add(bands(128, func(k int) (count, lo int) { return 1 + k*37%96, k * 53 % 256 }), true, true, false, float32(0.5), 400, uint8(3), int64(4))
+	f.Add(bands(3, func(k int) (count, lo int) { return 1, k * 100 }), false, true, false, float32(1), 0, uint8(1), int64(5)) // no reachable state
+	f.Add(bands(1, fine), false, false, false, float32(1), 100, uint8(4), int64(6))
+	f.Fuzz(func(t *testing.T, bands []byte, coarse, ties, skip bool, lam float32, destbits int, itersR uint8, seed int64) {
+		if !(lam >= 0 && lam <= 1e30) {
+			t.Skip("lambda is always finite and non-negative")
 		}
-	}
-}
-
-// modRange maps an arbitrary (possibly negative) fuzz int into [0, n].
-func modRange(v, n int) int {
-	m := v % (n + 1)
-	if m < 0 {
-		m += n + 1
-	}
-	return m
-}
-
-// FuzzNMRTrellisStep drives the shape parameters (nCur, nPrev, base, step,
-// mdiff) the fixed grid only samples, and asserts the dispatched kernel stays
-// bit-identical to the naive C-transcription reference and never panics. The
-// float payloads come from a seeded PRNG through plantTrellisSentinels, so they
-// stay finite or the MaxFloat32/+Inf sentinels and NEVER NaN: a NaN in dpp is
-// the one input class where the SIMD path legitimately diverges from the scalar
-// (the primitive keeps a leading-NaN incumbent, the scalar skips it), and
-// nmrSolve provably never produces one, so feeding it here would be a false
-// divergence, not a real defect.
-func FuzzNMRTrellisStep(f *testing.F) {
-	f.Add(11, 11, 63, 0, 60, int64(1))  // fine shape, in-window base, step 1
-	f.Add(17, 17, 179, 3, 60, int64(2)) // coarse shape (step index 3 -> 8)
-	f.Add(11, 11, 200, 0, 60, int64(3)) // base past mdiff -> globally empty
-	f.Add(2, 96, -70, 4, 7, int64(4))   // asymmetric shape, mdiff 7, step 0 delegate
-	f.Add(96, 1, 5, 1, 0, int64(5))     // mdiff 0, single-candidate windows
-	f.Fuzz(func(t *testing.T, nCurR, nPrevR, baseR, stepR, mdiffR int, seed int64) {
-		const maxN = NMRNCand
-		nCur := modRange(nCurR, maxN)
-		nPrev := modRange(nPrevR, maxN)
-		mdiff := modRange(mdiffR, ScaleMaxDiff)
-		// base swept well past +/-mdiff on both sides so the window clips and
-		// empties; every step value the call sites and the sweep use.
-		base := modRange(baseR, 4*ScaleMaxDiff) - 2*ScaleMaxDiff
-		steps := []int{1, 2, 3, 8, 0, -1, -8}
-		step := steps[modRange(stepR, len(steps)-1)]
-
+		n := min(len(bands)/2, 128)
 		rng := rand.New(rand.NewSource(seed))
-		lamsf := make([]float32, 2*ScaleMaxDiff+1)
-		dpp := make([]float32, maxN)
-		node := make([]float32, maxN)
-		for i := range lamsf {
-			lamsf[i] = float32(rng.Intn(8)) * 0.5 // finite, non-negative, like lam*ScalefactorBits
-		}
-		for i := range dpp {
-			dpp[i] = (rng.Float32()*2 - 1) * 12
-			node[i] = (rng.Float32()*2 - 1) * 12
-		}
-		plantTrellisSentinels(dpp, rng)
-
-		dpGot, dpWant := make([]float32, maxN), make([]float32, maxN)
-		bpGot, bpWant := make([]uint8, maxN), make([]uint8, maxN)
-		var ts nmrTrellisScratch
-		nmrTrellisStepRef(dpWant, bpWant, dpp, node, lamsf, nCur, nPrev, base, step, mdiff)
-		nmrTrellisStep(dpGot, bpGot, dpp, node, lamsf, nCur, nPrev, base, step, mdiff, &ts)
-		for o := range nCur {
-			if math.Float32bits(dpGot[o]) != math.Float32bits(dpWant[o]) || bpGot[o] != bpWant[o] {
-				t.Fatalf("nCur=%d nPrev=%d base=%d step=%d mdiff=%d o=%d: got dp=%#x bp=%d, want dp=%#x bp=%d",
-					nCur, nPrev, base, step, mdiff, o,
-					math.Float32bits(dpGot[o]), bpGot[o], math.Float32bits(dpWant[o]), bpWant[o])
+		var act []int
+		blo, bnc := make([]int, n), make([]int, n)
+		for b := range n {
+			bnc[b], blo[b] = 1+int(bands[2*b])%NMRNCand, int(bands[2*b+1])
+			if !skip || b == 0 || rng.Intn(4) != 0 {
+				act = append(act, b)
 			}
 		}
+		if len(act) == 0 {
+			t.Skip("no bands")
+		}
+		step := nmrStep
+		if coarse {
+			step = nmrCoarse
+		}
+		var st NMRState
+		fillCurves(&st, bnc, act, ties, rng)
+		checkNMRSolve(t, &st, blo, bnc, step, act, destbits, lam/32, lam*32, 1+int(itersR)%nmrIters)
 	})
+}
+
+// BenchmarkNMRSolve times one lambda iteration at the two real shapes: the
+// coarse grid (step 8, about 11 candidates) and the fine one (step 1, 17).
+func BenchmarkNMRSolve(b *testing.B) {
+	for _, bm := range []struct {
+		name        string
+		cands, step int
+	}{{"coarse_11", 11, nmrCoarse}, {"fine_17", 17, nmrStep}} {
+		b.Run(bm.name, func(b *testing.B) {
+			var st NMRState
+			var c *Coder
+			var blo, bnc, act, chosen [49]int
+			for k := range act {
+				act[k], bnc[k], blo[k] = k, bm.cands, 100+k*7%23
+			}
+			fillCurves(&st, bnc[:], act[:], false, rand.New(rand.NewSource(1)))
+			for b.Loop() {
+				c.nmrSolve(&st, blo[:], bnc[:], bm.step, act[:], len(act), 6000, chosen[:], 0.1, 0.1, 1)
+			}
+		})
+	}
 }

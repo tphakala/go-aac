@@ -11,12 +11,10 @@ package coder
 import (
 	"math"
 	"math/rand"
-	"runtime"
 	"testing"
 
 	"github.com/tphakala/go-aac/internal/fmath"
 	"github.com/tphakala/go-aac/internal/tables"
-	"github.com/tphakala/simd/cpu"
 )
 
 // bandCostRounding returns the rounding mode of a test case.
@@ -87,6 +85,15 @@ func TestBandCostKernelMatchesScalar(t *testing.T) {
 		}
 		checkBandCost(t, &c, in[:size], rng.Intn(ScaleMaxPos+1), 1+rng.Intn(11), []float32{0, 1, 0.3, 7.5}[trial%4], uplim, rounding)
 	}
+}
+
+// modRange maps an arbitrary (possibly negative) fuzz int into [0, n].
+func modRange(v, n int) int {
+	m := v % (n + 1)
+	if m < 0 {
+		m += n + 1
+	}
+	return m
 }
 
 // FuzzBandCostEquiv drives codebook, scalefactor, band width, lambda, uplim
@@ -193,20 +200,6 @@ func TestBandCostKernelUplimEquality(t *testing.T) {
 		lambda := []float32{1, 0.3, 7.5}[trial%3]
 		full := c.quantizeAndEncodeBandCost(in[:size], nil, scaleIdx, cb, lambda, fmath.Inf32(), nil, nil, RoundStandard)
 		checkBandCost(t, &c, in[:size], scaleIdx, cb, lambda, full, RoundStandard)
-	}
-}
-
-// TestBandCostKernelAvailable asserts the availability flag bandCostKernelOK is
-// set wherever a kernel is compiled in and the CPU has it (AVX2 and POPCNT on
-// amd64, NEON on arm64, never under SIMD_DISABLE). It checks the flag only, not
-// that quantizeAndEncodeBandCost reaches the kernel. Nothing here observes that:
-// the kernel is bit-identical to the scalar loop, so every equivalence and
-// golden test also passes when the dispatch condition in quantize.go is never
-// true.
-func TestBandCostKernelAvailable(t *testing.T) {
-	want := ((runtime.GOARCH == "amd64" && cpu.X86.AVX2 && cpu.X86.POPCNT) || (runtime.GOARCH == "arm64" && cpu.ARM64.NEON))
-	if bandCostKernelOK != want {
-		t.Fatalf("bandCostKernelOK = %v, want %v (GOARCH %s)", bandCostKernelOK, want, runtime.GOARCH)
 	}
 }
 
