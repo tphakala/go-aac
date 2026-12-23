@@ -84,10 +84,10 @@ type IndividualChannelStream struct {
 	SwbOffset           []uint16 // offsets of the lowest line of each band
 	SwbSizes            []uint8  // band sizes for the current window length
 	NumSwb              int      // number of scalefactor window bands
-	NumWindows          int
-	TnsMaxBands         int     // ff_tns_max_bands_1024/_128 for the frame length
-	WindowClipping      [8]bool // window is near clipping
-	ClipAvoidanceFactor float32 // attenuation to avoid clipping, 1.0 = none
+	NumWindows          int      // 1 for a long block, 8 for short blocks
+	TnsMaxBands         int      // ff_tns_max_bands_1024/_128 for the frame length
+	WindowClipping      [8]bool  // window is near clipping
+	ClipAvoidanceFactor float32  // attenuation to avoid clipping, 1.0 = none
 }
 
 // EachBand invokes fn for every band position of the first nBands bands of

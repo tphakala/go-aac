@@ -71,10 +71,6 @@ func Sqrt32(x float32) float32 { return float32(math.Sqrt(float64(x))) }
 // distortion costs, never emitted bits.
 func Cbrt32(x float32) float32 { return float32(math.Cbrt(float64(x))) }
 
-// Log232 is float32 base-2 logarithm, replacing C log2f. Computed in
-// float64 and rounded once to float32.
-func Log232(x float32) float32 { return float32(log2(float64(x))) }
-
 // Inf32 is the positive float32 infinity.
 func Inf32() float32 { return float32(math.Inf(1)) }
 

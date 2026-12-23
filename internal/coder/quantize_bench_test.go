@@ -12,11 +12,11 @@ import (
 
 // BenchmarkQuantizeBandCost measures quantizeBandCost, which drives
 // quantizeAndEncodeBandCost, the hottest function in the encoder, in its
-// search configuration (pb nil, out nil, scaled precomputed, resBits and
-// energy non-nil). Coefficients use the same deterministic LCG and
-// per-codebook amplitude table as TestQuantizeAndEncodeBandMatchesC in
-// quantize_golden_test.go, so the rate-distortion search runs its full cost
-// instead of hitting a trivial early exit. Shapes cross the scalefactor
+// search configuration (scaled precomputed, resBits and energy non-nil).
+// Coefficients use the same deterministic LCG and per-codebook amplitude table
+// as TestQuantizeAndEncodeBandMatchesC in quantize_golden_test.go, so the
+// rate-distortion search runs its full cost instead of hitting a trivial early
+// exit. Shapes cross the scalefactor
 // band sizes seen in real streams (4 up to 96, the widest SwbSize1024
 // entry) with one representative codebook from each coding family: SQUAD
 // (signed quad), UQUAD (unsigned quad), UPAIR (unsigned pair) and ESC

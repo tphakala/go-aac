@@ -3,6 +3,7 @@ package dsp
 
 import (
 	"math"
+	"sync/atomic"
 
 	"github.com/tphakala/go-aac/internal/fmath"
 )
@@ -15,10 +16,11 @@ const MaxLPCOrder = 32
 // its bias: every lag sum is seeded with 1.0, not 0 (the C reads one zero
 // sample of left padding for odd lags, which contributes nothing, so the
 // per-lag accumulation order below is identical to the C's paired loop).
-// Ranging over the lag-shifted sub-slice x[j:] pairs each element with x[i],
-// which is the same product in the same order as the C's x[i]*x[i-j], but lets
-// the compiler prove both indices: len(rem) <= len(x), so the loop body carries
-// no bounds check at all (verified with -d=ssa/check_bce/debug=1).
+// Four lags share each pass where there are four left: every lag keeps its own
+// sum in ascending order, so the bits are those of one pass per lag, and only
+// the latency of the serial adds is shared. The remaining lags range over the
+// lag-shifted sub-slice x[j:], which pairs each element with x[i], the same
+// product in the same order as the C's x[i]*x[i-j].
 //
 // The product carries a float64() barrier so gc does not fuse it into an FMADDD
 // on arm64: the C reference is -ffp-contract=off, and the float64 autoc values
@@ -26,9 +28,31 @@ const MaxLPCOrder = 32
 // is a latent architecture split (issue #79).
 func Autocorr(x []float64, maxLag int, out []float64) {
 	out = out[:maxLag+1]
-	for j := range maxLag + 1 {
+	n, j := len(x), 0
+	for ; j+3 <= maxLag && j+3 < n; j += 4 {
+		// Lags j..j+3 in one pass over x[j+3:]; the first terms of the three
+		// shorter lags come before it.
+		s0, s1, s2, s3 := 1.0, 1.0, 1.0, 1.0
+		s0 += float64(x[j] * x[0])
+		s0 += float64(x[j+1] * x[1])
+		s0 += float64(x[j+2] * x[2])
+		s1 += float64(x[j+1] * x[0])
+		s1 += float64(x[j+2] * x[1])
+		s2 += float64(x[j+2] * x[0])
+		rem := x[j+3:]
+		lag := x[:len(rem)+3]
+		for i, xi := range rem {
+			l := lag[i : i+4 : i+4]
+			s0 += float64(xi * l[3]) // no FMA
+			s1 += float64(xi * l[2]) // no FMA
+			s2 += float64(xi * l[1]) // no FMA
+			s3 += float64(xi * l[0]) // no FMA
+		}
+		out[j], out[j+1], out[j+2], out[j+3] = s0, s1, s2, s3
+	}
+	for ; j <= maxLag; j++ {
 		sum := 1.0
-		if j <= len(x) {
+		if j <= n {
 			rem := x[j:]
 			for i, xi := range rem {
 				sum += float64(xi * x[i]) // no FMA
@@ -105,6 +129,34 @@ func RefToLPC(ref []float32, order int, lpc []float32) {
 	}
 }
 
+// hannWindows caches the weights hannWindow computes, indexed by region length.
+// The encoder fits 14 lengths over both sample rates, none above 380, and
+// computing the weights costs a cosine per sample pair. The cache is
+// process-wide because the weights depend on nothing but the length: goroutines
+// that race on a length store equal slices, and a stored slice is never written
+// again. The first time a process meets a length it allocates the weights, about
+// 1.5 KB at most for the encoder's lengths; after that nothing is allocated.
+var hannWindows [1024 + 1]atomic.Pointer[[]float64]
+
+// hannWindow returns the first n/2+1 weights of the length-n Hann window; the
+// second half mirrors them. The slice is shared and read-only.
+func hannWindow(n int) []float64 {
+	cached := n < len(hannWindows)
+	if cached {
+		if w := hannWindows[n].Load(); w != nil {
+			return *w
+		}
+	}
+	w := make([]float64, n/2+1)
+	for i := range w {
+		w[i] = 0.5 - float64(0.5*fmath.Cos(2*math.Pi*float64(i)/float64(n-1))) // no FMA
+	}
+	if cached {
+		hannWindows[n].Store(&w)
+	}
+	return w
+}
+
 // CalcRefCoefs mirrors libavcodec/lpc.c:ff_lpc_calc_ref_coefs_f
 // @ d09d5afc3a: optional Hann window (rectangular when applyWindow is
 // false; TNS uses rectangular for short blocks), double-precision
@@ -117,13 +169,15 @@ func CalcRefCoefs(samples []float32, order int, ref []float64, applyWindow bool,
 		panic("dsp: order exceeds MaxLPCOrder")
 	}
 	scratch = scratch[:n]
-	for i := 0; i <= n/2; i++ {
-		w := 1.0
-		if applyWindow {
-			w = 0.5 - float64(0.5*fmath.Cos(2*math.Pi*float64(i)/float64(n-1))) // no FMA
+	if applyWindow {
+		for i, w := range hannWindow(n) {
+			scratch[i] = w * float64(samples[i])
+			scratch[n-1-i] = w * float64(samples[n-1-i])
 		}
-		scratch[i] = w * float64(samples[i])
-		scratch[n-1-i] = w * float64(samples[n-1-i])
+	} else {
+		for i, v := range samples {
+			scratch[i] = float64(v)
+		}
 	}
 	var autoc [MaxLPCOrder + 1]float64
 	Autocorr(scratch[:n], order, autoc[:order+1])

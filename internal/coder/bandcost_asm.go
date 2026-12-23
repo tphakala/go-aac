@@ -4,12 +4,11 @@
 
 package coder
 
-// bandCostAsm evaluates a cost-only quantizeAndEncodeBandCost call (no
-// bitstream, no dequantized output): AVX2 in bandcost_amd64.s, NEON in
-// bandcost_arm64.s. It computes one coefficient per lane for the products,
-// each rounded separately as in the scalar loop, then sums cost, bit count and
-// energy in coefficient order in a second pass, so the result and the early
-// exit at cost >= uplim match the scalar loop bit for bit.
+// bandCostAsm evaluates one quantizeAndEncodeBandCost call: AVX2 in
+// bandcost_amd64.s, NEON in bandcost_arm64.s. It computes one coefficient per
+// lane for the products, each rounded separately as in the scalar loop, then
+// sums cost, bit count and energy in coefficient order in a second pass, so the
+// result and the early exit at cost >= uplim match the scalar loop bit for bit.
 // TestBandCostKernelMatchesScalar and FuzzBandCostEquiv gate it.
 //
 // The band must be non-empty, at most 96 coefficients (the kernels keep their

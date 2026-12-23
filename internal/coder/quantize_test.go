@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	gbits "github.com/tphakala/go-aac/internal/bits"
+	"github.com/tphakala/go-aac/internal/fmath"
 )
 
 // TestQuantizeAndEncodeBandWritesWholeBand pins that a band is written in full
@@ -24,7 +25,8 @@ func TestQuantizeAndEncodeBandWritesWholeBand(t *testing.T) {
 		if scaleIdx == ScaleOnePos && strconv.IntSize < 64 {
 			continue
 		}
-		want := c.quantizeBandCostBits(in, nil, scaleIdx, EscBT)
+		want := 0
+		c.quantizeBandCost(in, nil, scaleIdx, EscBT, 0, fmath.Inf32(), &want, nil)
 		pb := gbits.NewWriter(nil)
 		c.QuantizeAndEncodeBand(pb, in, scaleIdx, EscBT, 65536, false)
 		if pb.Count() != want {

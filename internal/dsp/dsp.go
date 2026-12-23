@@ -140,3 +140,16 @@ func quantizeBandsScalar(out []int32, in, scaled []float32, isSigned bool, maxva
 		out[i] = tmp
 	}
 }
+
+// maxAbsScalar returns the largest magnitude in x, 0 for an empty slice. Mirrors
+// the input sample maximum of aacenc.c:aac_encode_frame (aacenc.c:1091-1100 @
+// d09d5afc3a). This is the canonical scalar kernel; the exported MaxAbs is a
+// per-build dispatch (maxabs_noasm.go and maxabs_simd.go), and
+// maxabs_simd_equiv_test.go gates the default build bitwise against it.
+func maxAbsScalar(x []float32) float32 {
+	var m float32
+	for _, v := range x {
+		m = max(m, fmath.Absf(v))
+	}
+	return m
+}

@@ -50,6 +50,29 @@ func quantArrayIdx(val float32, arr []float32) int {
 	return index
 }
 
+// tnsTemporalDir returns the filter direction for one window of windowed time
+// samples: 1 when the first half carries more energy than the second. The filter
+// runs in the direction of the signal's temporal energy, so the quantization
+// noise stays in the loud masked part rather than spilling into the quiet part.
+// Mirrors the tdir block of aacenc_tns.c:ff_aac_search_for_tns @ d09d5afc3a;
+// each half keeps its own sum in ascending order, so one pass over both gives
+// the C's bits.
+func tnsTemporalDir(tw []float32) int {
+	early, late := tw[:len(tw)/2], tw[len(tw)/2:]
+	late = late[:len(early)]
+	var eEarly, eLate float32
+	for i, v := range early {
+		t := float32(v * v) // no cross-statement FMA
+		eEarly += t
+		t2 := float32(late[i] * late[i]) // no cross-statement FMA
+		eLate += t2
+	}
+	if eEarly > eLate {
+		return 1
+	}
+	return 0
+}
+
 // SearchForTNS runs the per-window TNS decision: an LPC fit on the
 // perceptually weighted spectrum of each filter region, gated on the
 // predicted gain, then on the measured post-quantization gain of the
@@ -121,23 +144,9 @@ func (c *Coder) SearchForTNS(samplerateIndex int, sce *SingleChannelElement,
 	for w := range sce.ICS.NumWindows {
 		anyFilt := false
 
-		// The filter gets ran in the direction of the signal's temporal
-		// energy, so the quantization noise stays in the loud masked part
-		// rather than spilling into the quiet part.
-		tw := sce.RetBuf[w*tlen : w*tlen+tlen]
-		var eEarly, eLate float32
-		for ti := range tlen / 2 {
-			t := float32(tw[ti] * tw[ti]) // no cross-statement FMA
-			eEarly += t
-		}
-		for ti := tlen / 2; ti < tlen; ti++ {
-			t := float32(tw[ti] * tw[ti]) // no cross-statement FMA
-			eLate += t
-		}
-		tdir := 0
-		if eEarly > eLate {
-			tdir = 1
-		}
+		// Slant 2 follows the temporal direction. The C measures it here for
+		// every window; only a filter that passes the first gate below reads it.
+		dir := slant
 
 		// Walk the frequency regions exactly as the decoder does: filter 0
 		// is the topmost band region, each subsequent filter covers the
@@ -156,10 +165,6 @@ func (c *Coder) SearchForTNS(samplerateIndex int, sce *SingleChannelElement,
 			cLo := int(sce.ICS.SwbOffset[gLo])
 			cHi := int(sce.ICS.SwbOffset[gHi])
 			clen := cHi - cLo
-			dir := slant
-			if slant == 2 {
-				dir = tdir
-			}
 
 			tns.Length[w][filt] = lenSfb
 			tns.Order[w][filt] = 0 // default: region carries no filter
@@ -199,6 +204,9 @@ func (c *Coder) SearchForTNS(samplerateIndex int, sce *SingleChannelElement,
 			// !isfinite || gain < GATE || gain > CLAMP rejection.
 			if !(gain >= tnsPredGainGate && gain <= tnsPGClamp) {
 				continue
+			}
+			if dir == 2 {
+				dir = tnsTemporalDir(sce.RetBuf[w*tlen : w*tlen+tlen])
 			}
 			// Negate: ff_lpc_calc_ref_coefs_f sign convention is opposite
 			// to what ff_aac_apply_tns's MA filter needs; fed unnegated,

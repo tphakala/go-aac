@@ -75,8 +75,8 @@ func log(x float64) float64 {
 }
 
 // log2 returns the base-2 logarithm of x. Barriered copy of math.log2 over the
-// vendored log; the exact-power-of-two shortcut is retained so Log232 stays
-// exact at powers of two (fmath_test pins Log232(8) == 3).
+// vendored log; the exact-power-of-two shortcut is retained so log2 stays exact
+// at powers of two.
 //
 //go:noinline
 func log2(x float64) float64 {

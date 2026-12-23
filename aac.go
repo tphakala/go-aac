@@ -19,15 +19,14 @@
 //     io.Writer, a self-framing ADTS stream out, or raw access units
 //     through a callback for muxing (pcm.FrameEncoder).
 //
-// An Encoder is not safe for concurrent use; use one per goroutine. The
-// package has no mutable global state, so any number of encoders run in
-// parallel.
+// An Encoder is not safe for concurrent use; use one per goroutine. Separate
+// encoders are independent, so any number of them run in parallel.
 //
 // By default the hot kernels are SIMD versions: the NMR trellis and its node
-// cost, AbsPow34, QuantizeBands, the psychoacoustic high-pass filter and the
-// MDCT butterfly stage are backed by github.com/tphakala/simd, which picks the
-// widest path the CPU supports and falls back to pure Go, and the band cost is
-// Go assembly in this module.
+// cost, AbsPow34, QuantizeBands, the peak scan, the psychoacoustic high-pass
+// filter and the MDCT butterfly stage are backed by github.com/tphakala/simd,
+// which picks the widest path the CPU supports and falls back to pure Go, and
+// the band cost is Go assembly in this module.
 // Building with -tags noasm swaps in their scalar counterparts and links no
 // simd code. The output is byte-identical either way,
 // so the choice only affects speed, and SIMDEnabled reports which set a binary
