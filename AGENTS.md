@@ -155,7 +155,7 @@ Intentional, do not flag:
 - The encoder accepting only 44.1 and 48 kHz while the decoder accepts the full MPEG-4 rate table.
 - ADTS output carrying roughly 1024 samples of priming; callers wanting gapless use `FrameEncoder` with a muxer.
 - The `pcm` package name colliding with go-flac's; callers alias the import.
-- The rate-control error on the one documented non-converging configuration.
+- The rate-control error of the twoloop coder on the inputs that `doc/quality.md` names as non-converging.
 - Large generated tables in `internal/tables/tables_gen.go` and the `.c` harnesses under `tools/`.
 
 ## Things that do not belong in the repo

@@ -19,9 +19,9 @@ GOAAC_FFMPEG=/path/to/pinned/ffmpeg scripts/bench-encoders.sh          # generat
 GOAAC_FFMPEG=/path/to/pinned/ffmpeg scripts/bench-encoders.sh my.wav   # your own WAV
 ```
 
-Results for v0.7.2 on a 120 s 48 kHz mono recording at 128 kbps, over a real
-broadband recording that keeps the NMR search fully loaded; a sparse synthetic
-tone understates it. The clip is the 120 s that start one hour into a
+Results for `main` at b482e3d (after v0.8.0) on a 120 s 48 kHz mono recording at
+128 kbps, over a real broadband recording that keeps the NMR search fully loaded;
+a sparse synthetic tone understates it. The clip is the 120 s that start one hour into a
 three-hour 16-bit recording; it is not published, so a run on your own audio
 will give somewhat different figures. Each figure is the median of five runs on
 an otherwise idle machine, with both encoders pinned to one core. The ratio is
@@ -30,22 +30,21 @@ time compares more honestly than wall time.
 
 | Coder | Platform | go-aac | FFmpeg | go/C |
 | ----- | -------- | -----: | -----: | ---: |
-| NMR (default) | Raspberry Pi 5 (Cortex-A76) | 43x realtime | 35x | 0.83x |
-| NMR (default) | x86_64 (i5-7260U) | 58x | 47x | 0.81x |
-| twoloop | Raspberry Pi 5 (Cortex-A76) | 37x | 56x | 1.49x |
-| twoloop | x86_64 (i5-7260U) | 48x | 67x | 1.42x |
-| fast | Raspberry Pi 5 (Cortex-A76) | 112x | 135x | 1.22x |
-| fast | x86_64 (i5-7260U) | 129x | 152x | 1.16x |
+| NMR (default) | Raspberry Pi 5 (Cortex-A76) | 104x realtime | 35x | 0.34x |
+| NMR (default) | x86_64 (i5-7260U) | 174x | 47x | 0.27x |
+| twoloop | Raspberry Pi 5 (Cortex-A76) | 42x | 56x | 1.33x |
+| twoloop | x86_64 (i5-7260U) | 56x | 67x | 1.21x |
+| fast | Raspberry Pi 5 (Cortex-A76) | 164x | 135x | 0.82x |
+| fast | x86_64 (i5-7260U) | 207x | 152x | 0.73x |
 
-On the default NMR coder go-aac is **faster than the C**, using about 17% less
-CPU time on the Pi 5 (0.83x) and 19% less on the i5-7260U (0.81x), in **about a
-third of the memory or less** (about 4 MB peak RSS on both, against 12 MB for
-FFmpeg on the Pi and 18 MB on x86_64). The twoloop and fast coders stay behind,
-roughly 1.2x to 1.5x. Stream sizes track FFmpeg closely at the same bitrate,
-within about 0.001% for NMR and on the order of 0.01% for the other coders.
-These numbers moved a long way from the first baseline, where the NMR coder
-cost about twice the C's CPU time; the default SIMD kernels and the scalar-path
-work since then more than doubled its throughput.
+On the default NMR coder go-aac is **about three times as fast as the C**, using 66%
+less CPU time on the Pi 5 (0.34x) and 73% less on the i5-7260U (0.27x), in
+**about a quarter of the memory** (3.0 to 3.5 MB peak RSS, against 11 to 13 MB for
+FFmpeg). The fast coder is ahead as well, by 18% and 27%. The twoloop coder stays
+behind, at 1.2x to 1.3x. Stream sizes track FFmpeg closely at the same bitrate,
+within about 0.001% for NMR and on the order of 0.01% for the other coders. These
+numbers moved a long way from the first baseline, where the NMR coder cost about
+twice the C's CPU time.
 
 The gap that closed was compiler auto-vectorization, now hand-written. GCC emits
 631 packed floating-point arithmetic instructions in `aaccoder.o` from plain C,
@@ -53,9 +52,10 @@ concentrated in the NMR quantizer search; Go's compiler emits none anywhere in
 the equivalent package. Disabling FFmpeg's hand-written assembly (`-cpuflags 0`)
 changes AAC encoding by only about 1%, so the gap was never the asm. The default
 SIMD kernels below reproduce that vectorization for the NMR trellis, the
-quantizer and the band cost, which is what took the default coder past the C;
-twoloop and fast are not targeted as heavily and keep more of the gap. The
-scalar port remains the canonical reference.
+quantizer and the band cost, and cost all scalefactor candidates of a band in one
+pass, which is what took the default coder past the C. The twoloop search is not
+targeted as heavily and keeps part of the gap. The scalar port remains the
+canonical reference.
 
 Steady-state encoding is allocation-free (0 allocs/frame) for every coder, mono
 and stereo. Decoding is far cheaper: `pcm.Decoder` turns a 128 kbps 48 kHz
@@ -107,17 +107,17 @@ smaller and more easily audited build. The scalar kernels stay canonical and are
 the reference the SIMD ones are gated against.
 
 Measured full-encode speedups of the SIMD default over the `-tags noasm` scalar
-build for v0.7.2: `BenchmarkEncodeFrames` over a 120 s 48 kHz mono recording at
-128 kbps, one pinned core, `GOMAXPROCS=1`, 10 interleaved rounds per build,
+build for `main` at b482e3d: `BenchmarkEncodeFrames` over a 120 s 48 kHz mono
+recording at 128 kbps, one pinned core, `GOMAXPROCS=1`, 10 interleaved rounds per build,
 `benchstat` medians (every row p < 0.01). Every percentage here is a reduction
 in encode time, so 30% faster means the SIMD default spends 30% less time, not
 that it does 30% more work per second:
 
 | Coder | Raspberry Pi 5 (Cortex-A76, NEON) | x86_64 i5-7260U (AVX2) |
 | ----- | --------------------------------: | ---------------------: |
-| NMR (default) | 33% faster (4.18 s to 2.82 s) | 45% faster (3.82 s to 2.08 s) |
-| twoloop | 17% faster (3.83 s to 3.20 s) | 18% faster (3.05 s to 2.49 s) |
-| fast | 30% faster (1.51 s to 1.06 s) | 31% faster (1.33 s to 0.92 s) |
+| NMR (default) | 65% faster (3.29 s to 1.14 s) | 75% faster (2.77 s to 0.68 s) |
+| twoloop | 15% faster (3.36 s to 2.86 s) | 19% faster (2.63 s to 2.14 s) |
+| fast | 32% faster (1.04 s to 0.71 s) | 39% faster (0.94 s to 0.57 s) |
 
 The seconds are one `BenchmarkEncodeFrames` pass over the recording. They time
 the codec alone in a warm loop, so they do not correspond to the realtime
