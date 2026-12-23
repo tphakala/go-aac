@@ -102,10 +102,13 @@ var cbDescriptors = [16]cbInfo{
 }
 
 // quant quantizes one coefficient magnitude, returning the absolute value
-// of the quantized coefficient. Mirrors aacenc_utils.h:quant @ d09d5afc3a.
+// of the quantized coefficient. Mirrors aacenc_utils.h:quant @ d09d5afc3a, but
+// returns 1<<13 for every larger value: callers clip to one less, and a very
+// loud coefficient is past the range of int, where the result of the conversion
+// depends on the architecture.
 func quant(coef, q, rounding float32) int {
 	a := coef * q
-	return int(fmath.Sqrt32(a*fmath.Sqrt32(a)) + rounding)
+	return int(min(fmath.Sqrt32(a*fmath.Sqrt32(a))+rounding, 1<<13))
 }
 
 // escapeCost returns the dequantized magnitude and the escape bits of a codebook 11
@@ -348,10 +351,6 @@ func (c *Coder) quantizeAndEncodeBandCost(in, scaled []float32,
 // full. The lambda parameter is kept for parity with the C.
 //
 // The band is a multiple of four wide, as every swb width is, and at most 96.
-// The escape conversion is defined while the quantized magnitude fits an int: at
-// scalefactor 0 that is a coefficient below 2.8e17 where int has 64 bits, and
-// far less in the C, where it has 32. The encoder checks the spectrum against
-// 1e16, but before TNS and stereo.
 func (c *Coder) QuantizeAndEncodeBand(pb *bits.Writer, in []float32,
 	scaleIdx, cb int, _ float32, rtz bool) {
 	d := cbDescriptors[cb]
@@ -457,13 +456,16 @@ func FindMaxVal(groupLen, swbSize int, scaled []float32) float32 {
 
 // FindMinBook returns the smallest codebook able to represent a band whose
 // pow34 maximum is maxval at scalefactor index sf. Mirrors
-// aacenc_utils.h:find_min_book @ d09d5afc3a.
+// aacenc_utils.h:find_min_book @ d09d5afc3a, with the quantized maximum compared
+// before the conversion: a very loud band is past the range of int. A NaN gives the
+// escape codebook too, but the band cost and QuantizeAndEncodeBand take finite
+// coefficients only.
 func FindMinBook(maxval float32, sf int) int {
 	q34 := tables.Pow34SF[tables.PowSF2Zero-sf+ScaleOnePos-ScaleDiv512]
 	t := float32(maxval * q34) // no FMA: round the product before the add
-	qmaxval := int(t + cQuant)
-	if qmaxval >= len(tables.MaxvalCB) {
+	qmaxval := t + cQuant
+	if !(qmaxval < float32(len(tables.MaxvalCB))) {
 		return 11
 	}
-	return int(tables.MaxvalCB[qmaxval])
+	return int(tables.MaxvalCB[int(qmaxval)])
 }

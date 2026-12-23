@@ -38,7 +38,9 @@ The exported API of `aac` and `pcm` is the contract. Do not change a signature, 
 A change that violates one of these is wrong even if tests pass.
 
 1. **The pinned FFmpeg commit is the specification.** Behaviour comes from `d09d5afc3a`, not from newer FFmpeg or from what sounds better. Ported functions carry a provenance comment naming the C origin (file and line at the pin). Keep it when editing, and keep the C-shaped style of the internal packages so they stay diffable against upstream. The encoder departs from the C on purpose in the places below, where the C truncates the stream, runs into undefined behaviour, or codes audio a decoder cannot rebuild. Output for all other input stays that of the C; do not add to the list without evidence of both.
-   - `QuantizeAndEncodeBand` (`internal/coder/quantize.go`) writes every codeword of a band whose cost overflows, and, on 64-bit targets, escape values up to 8191 where the C's 32-bit int overflows.
+   - `QuantizeAndEncodeBand` (`internal/coder/quantize.go`) writes every codeword of a band whose cost overflows.
+   - `quant` and `FindMinBook` (same file) limit a quantized value before it is converted to int, so a very loud coefficient gets the largest escape and codebook 11 where the C's 32-bit int overflows.
+   - `isEncodingErr` (`internal/coder/stereo_tools.go`) refuses an intensity phase whose downmix scale overflows, where the scalar band cost of the C indexes its tables with a NaN.
    - `SetSpecialBandScalefactors` (`internal/coder/utils.go`) limits an overflowed energy before it converts it to a scalefactor.
    - `nmrISDecodable` (`internal/enc/stereo.go`) keeps a band L/R where a decoder would lose or misplace the louder channel: the intensity carrier is below 2 of the fixed-point decoder's integer units, or the position is more than 60 steps from the previous one.
 2. **Differential oracle gates are the proof.** Anything that changes encoded bytes, decoded samples, or a table must pass the C harness fixtures under `internal/*/testdata/` and the oracle tests against the pinned FFmpeg (`GOAAC_FFMPEG`, `GOAAC_REQUIRE_ORACLE=1`). Do not regenerate a fixture to make a test pass.

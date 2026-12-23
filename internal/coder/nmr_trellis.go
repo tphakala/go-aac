@@ -90,7 +90,8 @@ func (t *nmrTransTable) window(start int) *nmrTransWindow {
 // aacencdsp.c:nmr_trellis_step_c @ d09d5afc3a in result, not in loop order: the
 // +Inf entries replace its range test, and nmrTrellisPrev finds the
 // back-pointer afterwards, for the one path that is read. Both counts must be
-// in 1..NMRNCand, and no input that is read may be NaN.
+// in 1..NMRNCand, and no input that is read may be NaN or -Inf: -Inf plus a +Inf
+// entry is a NaN, which the kernels keep and the scalar loop ignores.
 //
 // The entries of dst and best from nCur up are undefined afterwards, and
 // prev[nPrev] may be overwritten (see nmrTrellisFwdAsm).
