@@ -139,9 +139,7 @@
 //
 // # SIMD kernels
 //
-// Encoding here runs through the same kernels as the aac package, so the SIMD
-// kernels the default build links reach the encoders here as well, and a
-// -tags noasm build routes them through the scalar path instead (decoding is
-// unaffected). Output is byte-identical either way; aac.SIMDEnabled reports
-// which set was compiled in.
+// The default build encodes and decodes with SIMD kernels. A -tags noasm build
+// routes both through the scalar path instead, which is slower. Output is
+// byte-identical either way; aac.SIMDEnabled reports which set was compiled in.
 package pcm

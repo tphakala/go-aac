@@ -4,23 +4,16 @@ package aac
 
 import "github.com/tphakala/go-aac/internal/simdbuild"
 
-// SIMDEnabled reports whether this build has the SIMD kernels (the NMR Viterbi
-// trellis step, the NMR band-cost curves, the AbsPow34 magnitude transform, the
-// QuantizeBands quantizer, the peak scan that detects near-clipping windows, the
-// LAME high-pass filter, the MDCT butterfly stage, and the band-cost evaluation)
-// compiled in instead of their scalar counterparts. They are the default; a
+// SIMDEnabled reports whether this build has the SIMD kernels compiled in instead of
+// their scalar counterparts; doc/performance.md lists them. They are the default; a
 // build with -tags noasm links the scalar kernels and no SIMD code, and
 // SIMDEnabled returns false.
 //
 // It is a performance signal and nothing more. The opt-out exists for a
 // consumer who wants a pure-Go binary with no linked assembly; SIMDEnabled lets
 // a build or startup check assert which one it got. It says nothing about
-// output: both builds produce byte-identical streams and pass the same
+// output: both builds produce byte-identical streams and samples and pass the same
 // differential gate against the C reference. It also says nothing about the CPU
-// underneath, only about what was compiled in. Each kernel then takes the
-// widest path its host offers, and they differ: on x86_64 the trellis step, the
-// curves and the band cost need AVX2 and fall back to their scalar loops without
-// it, while the high-pass filter, AbsPow34, QuantizeBands, the peak scan and the
-// MDCT stage use AVX (AbsPow34 and the peak scan with an SSE path below it, the
-// MDCT stage with an SSE2 one). All use NEON on arm64.
+// underneath: each kernel takes the widest path its host offers and falls back to
+// scalar code.
 func SIMDEnabled() bool { return simdbuild.Enabled }

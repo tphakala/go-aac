@@ -172,6 +172,10 @@ func fft16(z []complex32) {
 	fft8(z[:8])
 	fft4(z[8:12])
 	fft4(z[12:16])
+	if imdctKernelOK {
+		fft16CombineAsm(&z[0], &cos[0])
+		return
+	}
 
 	t1 := z[8].re
 	t2 := z[8].im
@@ -187,6 +191,10 @@ func fft16(z []complex32) {
 // srCombine mirrors ff_tx_fft_sr_combine (libavutil/tx_template.c:562-586
 // @ d09d5afc3a). n is the C's len parameter (transform length / 8).
 func srCombine(z []complex32, cos []int32, n int) {
+	if imdctKernelOK {
+		srCombineAsm(&z[0], &cos[0], n)
+		return
+	}
 	o1 := 2 * n
 	o2 := 4 * n
 	o3 := 6 * n
@@ -261,10 +269,10 @@ func splitRadixPermutation(i, n, inv int) int {
 // (libavutil/tx.c:136-154 @ d09d5afc3a): map[i] = -srp(i) & (n-1). The AAC
 // inverse MDCT requests the gather direction (map_dir = FF_TX_MAP_GATHER in
 // ff_tx_mdct_init when inv, libavutil/tx_template.c:1231-1233).
-func ptwoRevtabGather(n, inv int) []int {
-	m := make([]int, n)
+func ptwoRevtabGather(n, inv int) []int32 {
+	m := make([]int32, n)
 	for i := range m {
-		m[i] = -splitRadixPermutation(i, n, inv) & (n - 1)
+		m[i] = int32(-splitRadixPermutation(i, n, inv) & (n - 1))
 	}
 	return m
 }
