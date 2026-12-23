@@ -59,9 +59,9 @@ scalar port remains the canonical reference.
 
 Steady-state encoding is allocation-free (0 allocs/frame) for every coder, mono
 and stereo. Decoding is far cheaper: `pcm.Decoder` turns a 128 kbps 48 kHz
-stream into 16-bit PCM at about 540x real time for mono and 310x for stereo on
-the Pi 5, and 780x and 450x on the i5-7260U (one core, best of 30 passes over
-120 s of audio). It is likewise allocation-free per frame in steady state.
+stream into 16-bit PCM at about 700x real time for mono and 390x for stereo on
+the Pi 5, and 1060x and 580x on the i5-7260U (one core, best of 30 passes over
+120 s of mono and 60 s of stereo audio). It is likewise allocation-free per frame in steady state.
 
 ## Profiling
 

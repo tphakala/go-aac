@@ -2,7 +2,10 @@
 
 package bits
 
-import "errors"
+import (
+	"encoding/binary"
+	"errors"
+)
 
 // ErrOverread reports that a Reader consumed bits past the end of its
 // buffer. Mirrors the condition get_bits_left(gb) < 0 of FFmpeg's safe
@@ -48,24 +51,31 @@ func (r *Reader) Peek(n int) uint32 {
 	if n == 0 {
 		return 0
 	}
-	i := r.pos >> 3
-	var w uint64
-	if i+8 <= len(r.buf) {
-		w = uint64(r.buf[i])<<56 | uint64(r.buf[i+1])<<48 |
-			uint64(r.buf[i+2])<<40 | uint64(r.buf[i+3])<<32 |
-			uint64(r.buf[i+4])<<24 | uint64(r.buf[i+5])<<16 |
-			uint64(r.buf[i+6])<<8 | uint64(r.buf[i+7])
-	} else {
-		for k := range 8 {
-			w <<= 8
-			if j := i + k; j < len(r.buf) {
-				w |= uint64(r.buf[j])
-			}
-		}
-	}
-	w <<= uint(r.pos & 7)
-	return uint32(w >> uint(64-n))
+	return uint32(Window(r.buf, r.pos) >> uint(64-n))
 }
+
+// Window returns the bits of buf from bit position pos on, MSB-aligned. At least
+// the top 57 are valid, and bits past the end of buf are zero.
+func Window(buf []byte, pos int) uint64 {
+	if i := uint(pos) >> 3; i+8 <= uint(len(buf)) {
+		return binary.BigEndian.Uint64(buf[i:i+8]) << (uint(pos) & 7)
+	}
+	return windowTail(buf, pos)
+}
+
+// windowTail is Window near the end of buf. It loads byte by byte, since the call
+// that a copy makes would cost the loops around Window their registers.
+func windowTail(buf []byte, pos int) (w uint64) {
+	sh := 56
+	for i := uint(pos) >> 3; i < uint(len(buf)); i++ {
+		w |= uint64(buf[i]) << (sh & 63)
+		sh -= 8
+	}
+	return w << (uint(pos) & 7)
+}
+
+// Bytes returns the buffer the Reader reads.
+func (r *Reader) Bytes() []byte { return r.buf }
 
 // Skip consumes n bits (n >= 0). Consuming past the end clamps at the end
 // and latches ErrOverread. Mirrors skip_bits / skip_bits_long.
