@@ -25,6 +25,14 @@ const (
 	nmrPNSStereoDecorr = 0.6 // min side/mid ratio to keep a stereo PNS band
 )
 
+// Limits of what a decoder can rebuild from an intensity band, as energy per
+// line. They are not in the C, see nmrISDecodable. A fixed-point decoder holds
+// the carrier in integers of 1/8 of an encoder coefficient.
+const (
+	nmrISMinCarrier = 0.25 * 0.25 // 2 integer units rms; rounding noise is then 17 dB down
+	nmrISLoud       = 8.0 * 8.0   // 64 integer units rms, about the noise of 16-bit PCM
+)
+
 // stereoInput carries the encoder-context inputs of nmr_decide_stereo.
 type stereoInput struct {
 	sampleRate      int
@@ -116,6 +124,29 @@ func nmrISImageMasked(cpe *coder.ChannelElement, w, g, start, length, gl int,
 	return true
 }
 
+// nmrISDecodable reports whether a decoder can rebuild a band that passed
+// nmrISImageMasked, and the intensity position the band gets after one at isPos.
+// ener0 and ener1 are sums over the given number of lines.
+//
+// The C has no such check and loses the treble of a channel next to a nearly
+// idle one (issue #145). A band refused here stays L/R. M/S is no way out: mid
+// and side are then equally loud, and their noise lands in the idle channel. The
+// C falls back to M/S above the intensity rate, where no band takes a position
+// and isPos stays 0, so the position limit keeps M/S to pairs within 90 dB.
+func nmrISDecodable(ener0, ener1, lines float32, isPos int, allowIS bool) (pos int, ok bool) {
+	// Positions move by at most ScaleMaxDiff from one intensity band to the next.
+	// Past that, right comes out at the wrong level in every decoder.
+	want := coder.IntensityPosition(ener0 / ener1)
+	pos = fmath.Clipi(want, isPos-coder.ScaleMaxDiff, isPos+coder.ScaleMaxDiff)
+	// The carrier has the level of left. When left is idle, a fixed-point decoder
+	// rounds it away, whatever the gain for right.
+	carried := !allowIS || ener0 >= nmrISMinCarrier*lines
+	// When both channels are quiet, neither error is audible as long as right does
+	// not come out louder than it was, or at least not louder than left.
+	quiet := max(ener0, ener1) < nmrISLoud*lines
+	return pos, pos == want && carried || quiet && pos >= min(want, 0)
+}
+
 // nmrApplyISBand recodes one band's window group as intensity stereo in
 // place: replace L with the carrier, zero R, signal the phase via the side
 // channel's band type, and fold the pair's masking into the carrier
@@ -156,8 +187,8 @@ const smallestNormal = 1.1754943508222875e-38
 // nmrDecideStereo makes the per-band stereo-mode decision (L/R vs M/S vs
 // intensity) for the NMR coder before quantization, from the
 // psychoacoustic model alone. Mirrors aacenc.c:nmr_decide_stereo
-// @ d09d5afc3a. The complexity waiver covers a faithful port of a single
-// C function (docs/porting-guide.md ground rule 1).
+// @ d09d5afc3a, except for the nmrISDecodable check. The complexity waiver covers
+// a faithful port of a single C function (docs/porting-guide.md ground rule 1).
 //
 //nolint:gocognit,gocyclo // faithful port of one C function, see doc comment
 func nmrDecideStereo(in stereoInput, cpe *coder.ChannelElement,
@@ -171,6 +202,7 @@ func nmrDecideStereo(in stereoInput, cpe *coder.ChannelElement,
 		bps = float32(in.bitRate) / float32(in.sampleRate) / float32(in.channels)
 	}
 	isCount := 0
+	isPos := 0 // position of the last intensity band; the decoder starts at 0
 
 	// I/S rate gate: eligible at/below ~128 kbps, with the ceiling lifted
 	// on hard frames (bit reservoir in deficit).
@@ -247,12 +279,18 @@ func nmrDecideStereo(in stereoInput, cpe *coder.ChannelElement,
 					ener0, ener1, dot, minthr0, minthr1,
 					&scale, &sr, &p)
 
+			pos := isPos
+			if isOK { // not in the C
+				pos, isOK = nmrISDecodable(ener0, ener1, float32(length*gl), isPos, allowIS)
+			}
+
 			switch {
 			case msOK:
 				nmrApplyMSBand(cpe, psy0, psy1, w, g, start, length, gl)
 			case isOK && allowIS:
 				nmrApplyISBand(cpe, psy0, psy1, w, g, start, length, gl,
 					scale, sr, p, ener0, ener1)
+				isPos = pos
 				isCount++
 			case isOK && in.midSide != 0:
 				nmrApplyMSBand(cpe, psy0, psy1, w, g, start, length, gl)

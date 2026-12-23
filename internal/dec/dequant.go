@@ -92,8 +92,8 @@ func subbandScale(dst, src []int32, scale, offset, length int) {
 	default:
 		// The C logs "Overflow in subband_scale()" and leaves dst untouched.
 		// An intensity position of -120 or lower gets here (offset -
-		// (|scale|>>2) <= -32), which this module's encoder writes when the left
-		// channel is nearly silent. Preserve the no-op.
+		// (|scale|>>2) <= -32). This module's encoder writes one only for a pair
+		// too quiet to hear, or for audio far above full scale. Preserve the no-op.
 	}
 }
 

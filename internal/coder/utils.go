@@ -46,12 +46,24 @@ func SfdeltaCanRemoveBand(sce *SingleChannelElement, nextband *[128]uint8,
 		sce.SfIdx[nextband[band]] <= prevSF+ScaleMaxDiff
 }
 
+// IntensityPosition returns the intensity stereo position, 1.5 dB per step, that
+// codes the left to right energy ratio of a band. The limits apply before the
+// conversion to int: a ratio can overflow to +Inf, which converts to the lowest
+// int on amd64 and the highest on arm64, and is undefined in the C. A NaN gives
+// the lowest position on both.
+func IntensityPosition(ratio float32) int {
+	pos := fmath.Round32(fmath.Log232(ratio) * 2)
+	if !(pos > -155) {
+		return -155
+	}
+	return int(min(pos, 100))
+}
+
 // SetSpecialBandScalefactors derives scalefactor indices for NOISE and
 // INTENSITY bands from their energy values and clips both special delta
 // chains. Mirrors aaccoder.c:set_special_band_scalefactors @ d09d5afc3a, except
-// that the upper limit also applies before the conversion to int. An energy ratio
-// can overflow to +Inf, which converts to the lowest int on amd64 and the highest
-// on arm64, and is undefined in the C.
+// that the limits also apply before the conversion to int, see
+// IntensityPosition.
 func SetSpecialBandScalefactors(sce *SingleChannelElement) {
 	prevscalerN := -255
 	prevscalerI := 0
@@ -64,10 +76,14 @@ func SetSpecialBandScalefactors(sce *SingleChannelElement) {
 			}
 			switch sce.BandType[w*16+g] {
 			case IntensityBT, IntensityBT2:
-				sce.SfIdx[w*16+g] = clip(int(min(fmath.Round32(fmath.Log232(sce.IsEner[w*16+g])*2), 100)), -155, 100)
+				sce.SfIdx[w*16+g] = IntensityPosition(sce.IsEner[w*16+g])
 				bands++
 			case NoiseBT:
-				sce.SfIdx[w*16+g] = clip(3+int(min(fmath.Ceil32(fmath.Log232(sce.PnsEner[w*16+g])*2), 155)), -100, 155)
+				sf := fmath.Ceil32(fmath.Log232(sce.PnsEner[w*16+g]) * 2)
+				if !(sf > -103) {
+					sf = -103
+				}
+				sce.SfIdx[w*16+g] = 3 + int(min(sf, 152)) // -100 to 155
 				if prevscalerN == -255 {
 					prevscalerN = sce.SfIdx[w*16+g]
 				}
