@@ -40,7 +40,7 @@ func TestSplitRadixMapProperties(t *testing.T) {
 		m := ptwoRevtabGather(n, 1)
 		seen := make([]bool, n)
 		for i, v := range m {
-			if v < 0 || v >= n {
+			if v < 0 || int(v) >= n {
 				t.Fatalf("n=%d: map[%d] = %d out of range", n, i, v)
 			}
 			if seen[v] {
@@ -68,4 +68,32 @@ func TestIMDCTDeterminism(t *testing.T) {
 			t.Fatalf("run-to-run mismatch at %d: %d vs %d", i, a[i], b[i])
 		}
 	}
+}
+
+// TestNewIMDCTLength requires a panic for the lengths NewIMDCT documents as invalid.
+// Without the check some of them fail later, and 8 sends a kernel past its buffers.
+func TestNewIMDCTLength(t *testing.T) {
+	for _, n := range []int{0, 8, 32, 96, 2048} {
+		if !panics(func() { NewIMDCT(n, 1) }) {
+			t.Errorf("NewIMDCT(%d) did not panic", n)
+		}
+	}
+}
+
+// TestTransformShortSlices requires a panic for a short src or dst: the kernels check
+// no bounds, so only the slice expressions in Transform keep them inside.
+func TestTransformShortSlices(t *testing.T) {
+	m := NewIMDCT(64, 1)
+	for _, n := range [][2]int{{63, 64}, {64, 63}} {
+		if !panics(func() { m.Transform(make([]int32, n[0]), make([]int32, n[1])) }) {
+			t.Errorf("Transform with %d samples from %d coefficients did not panic", n[0], n[1])
+		}
+	}
+}
+
+// panics reports whether f panics.
+func panics(f func()) (p bool) {
+	defer func() { p = recover() != nil }()
+	f()
+	return false
 }

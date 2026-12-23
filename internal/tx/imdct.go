@@ -2,7 +2,10 @@
 
 package tx
 
-import "math"
+import (
+	"math"
+	"slices"
+)
 
 // IMDCT is the int32 half-length inverse MDCT, the port of the
 // mdct_inv_int32_c codelet (ff_tx_mdct_inv + ff_tx_mdct_init,
@@ -12,7 +15,7 @@ import "math"
 // (init_dsp, libavcodec/aac/aacdec.c:1263-1296).
 type IMDCT struct {
 	n   int         // s->len
-	m   []int       // s->map: gather revtab, entries pre-doubled (<<1)
+	m   []int32     // s->map: gather revtab, entries pre-doubled (<<1)
 	exp []complex32 // s->exp: [0:n/2] pre-shuffled copy, [n/2:n] ordered
 	z   []complex32 // FFT work buffer (n/2 points)
 }
@@ -21,6 +24,10 @@ type IMDCT struct {
 // n/2 between 32 and 512 (the AAC decoder needs 128 and 1024). scale is the
 // float the C caller hands av_tx_init (SCALE_TYPE is float for TX_INT32).
 func NewIMDCT(n int, scale float32) *IMDCT {
+	// The kernels check no bounds: their counts are multiples of 4 because of this.
+	if n < 64 || n > 1024 || n&(n-1) != 0 {
+		panic("tx: inverse MDCT length must be a power of two from 64 to 1024")
+	}
 	half := n / 2
 
 	// Subtransform map: fftN_ns codelet init -> ff_tx_gen_ptwo_revtab with
@@ -47,7 +54,7 @@ func NewIMDCT(n int, scale float32) *IMDCT {
 		}
 	}
 	for i := range half {
-		exp[i] = exp[half+m[i]]
+		exp[i] = exp[half+int(m[i])]
 	}
 
 	// "Saves a multiply in a hot path." (libavutil/tx_template.c:1266-1268)
@@ -61,9 +68,8 @@ func NewIMDCT(n int, scale float32) *IMDCT {
 // Tables returns copies of the permutation map (entries pre-doubled, as
 // stored) and the twiddle table split into re/im planes. Differential-test
 // hook: the C harness dumps the live AVTXContext map/exp for comparison.
-func (t *IMDCT) Tables() (m []int, expRe, expIm []int32) {
-	m = make([]int, len(t.m))
-	copy(m, t.m)
+func (t *IMDCT) Tables() (m, expRe, expIm []int32) {
+	m = slices.Clone(t.m)
 	expRe = make([]int32, len(t.exp))
 	expIm = make([]int32, len(t.exp))
 	for i, e := range t.exp {
@@ -79,25 +85,39 @@ func (t *IMDCT) Tables() (m []int, expRe, expIm []int32) {
 // during windowing). Mirrors ff_tx_mdct_inv (libavutil/tx_template.c:
 // 1312-1342 @ d09d5afc3a) with stride == sizeof(int32), dst != src.
 func (t *IMDCT) Transform(dst, src []int32) {
-	len2 := t.n >> 1
-	len4 := t.n >> 2
-	src = src[:t.n]
-	z := t.z[:len2]
+	z := t.z[:t.n/2]
+	t.preRotate(z, src[:t.n])
+	fftPow2(z, len(z))
+	t.postRotate(dst[:t.n], z)
+}
 
-	// Pre-rotation folded with the input gather: the map entries are
-	// pre-doubled, in2[-k] indexes from the end.
+// preRotate is the first loop of ff_tx_mdct_inv (libavutil/tx_template.c:1312-1342
+// @ d09d5afc3a), the pre-rotation folded with the input gather: the map entries are
+// pre-doubled, in2[-k] of the C indexes from the end.
+func (t *IMDCT) preRotate(z []complex32, src []int32) {
+	if imdctKernelOK {
+		imdctPreAsm(&z[0], &src[0], &t.m[0], &t.exp[0], len(z))
+		return
+	}
 	last := t.n - 1
-	for i := range len2 {
-		k := t.m[i]
+	for i := range z {
+		k := int(t.m[i])
 		tre := src[last-k]
 		tim := src[k]
 		z[i].re, z[i].im = cmul(tre, tim, t.exp[i].re, t.exp[i].im)
 	}
+}
 
-	fftPow2(z, len2)
-
-	// Post-rotation against the ordered twiddle copy.
-	e := t.exp[len2:]
+// postRotate is the second loop of ff_tx_mdct_inv (libavutil/tx_template.c:1312-1342
+// @ d09d5afc3a), the post-rotation against the ordered twiddle copy. The scalar loop
+// overwrites z.
+func (t *IMDCT) postRotate(dst []int32, z []complex32) {
+	len4 := t.n >> 2
+	e := t.exp[len(z):]
+	if imdctKernelOK {
+		imdctPostAsm(&dst[0], &z[0], &e[0], len4)
+		return
+	}
 	for i := range len4 {
 		i0 := len4 + i
 		i1 := len4 - i - 1
@@ -113,8 +133,7 @@ func (t *IMDCT) Transform(dst, src []int32) {
 
 	// The C writes the complex work array straight into the caller's
 	// int32 buffer (dst == z); copy out in {re, im} memory order.
-	dst = dst[:t.n]
-	for i := range len2 {
+	for i := range z {
 		dst[2*i] = z[i].re
 		dst[2*i+1] = z[i].im
 	}

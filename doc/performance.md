@@ -59,9 +59,11 @@ scalar port remains the canonical reference.
 
 Steady-state encoding is allocation-free (0 allocs/frame) for every coder, mono
 and stereo. Decoding is far cheaper: `pcm.Decoder` turns a 128 kbps 48 kHz
-stream into 16-bit PCM at about 700x real time for mono and 390x for stereo on
-the Pi 5, and 1060x and 580x on the i5-7260U (one core, best of 30 passes over
-120 s of mono and 60 s of stereo audio). It is likewise allocation-free per frame in steady state.
+stream into 16-bit PCM at about 1050x real time for mono and 610x for stereo on
+the Pi 5, and 1720x and 1020x on the i5-7260U (one core, best of 30 passes over
+120 s of mono and 60 s of stereo audio). With `-tags noasm` that is 700x and 390x
+on the Pi 5, and 1040x and 580x on the i5. It is likewise allocation-free per
+frame in steady state.
 
 ## Profiling
 
@@ -81,7 +83,7 @@ a decision; a back-to-back batch produced a spurious 1.9x on one case here.
 
 ## SIMD kernels (default, opt out with `-tags noasm`)
 
-By default the encoder's hottest kernels are SIMD implementations. Most are
+By default the hottest kernels are SIMD implementations. Most are
 built on [github.com/tphakala/simd](https://github.com/tphakala/simd): the
 AbsPow34 magnitude transform (`|x|^(3/4)`), the QuantizeBands quantizer, the peak scan
 that detects near-clipping windows, the LAME high-pass filter of the
@@ -92,11 +94,12 @@ Go on any CPU without it. All use NEON on arm64. On x86_64 they use AVX
 SSE2 one). Three more kernels are Go assembly in this module: the forward step of
 the NMR Viterbi trellis, node cost included, the NMR band cost curves, which cost
 all scalefactor candidates of a band at once, one per vector lane, and the
-cost-only band cost behind the other rate-distortion estimates. All three use
-AVX2 on x86_64 and NEON on arm64, with the scalar loop on any other CPU and under `SIMD_DISABLE`. Every
-backend is bit-identical, so the default build produces byte-identical output to
-the scalar path and passes the same differential oracle gate, not a relaxed PSNR
-tier.
+cost-only band cost behind the other rate-distortion estimates. The decoder has
+one kernel, also in this module: the inverse MDCT. These four use AVX2 on x86_64
+and NEON on arm64, with the scalar loop on any other CPU and under
+`SIMD_DISABLE`. Every backend is bit-identical, so the default build produces
+byte-identical output to the scalar path and passes the same differential oracle
+gate, not a relaxed PSNR tier.
 
 Building with `-tags noasm` selects the pure-Go scalar kernels instead: no
 assembly in the binary and the `simd` dependency linked out entirely, for a

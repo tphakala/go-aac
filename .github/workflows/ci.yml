@@ -277,6 +277,9 @@ jobs:
       # The SIMD FFT stage of the MDCT (default build) against the scalar stage it must match.
       - name: Fuzz SIMD FFT stage differential
         run: scripts/fuzz-smoke.sh FuzzFFTStageEquiv ./internal/mdct/ 20
+      # The SIMD inverse MDCT of the decoder (default build) against the scalar loops it must match.
+      - name: Fuzz SIMD inverse MDCT differential
+        run: scripts/fuzz-smoke.sh FuzzIMDCTEquiv ./internal/tx/ 20
 
   # The differential/PSNR gates are the only check that can tell a correct
   # encoder from a plausible-but-wrong one; PSNR alone cannot see a misported

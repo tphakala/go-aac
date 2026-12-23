@@ -11,6 +11,7 @@ import (
 	"github.com/tphakala/go-aac/internal/mdct"
 	"github.com/tphakala/go-aac/internal/psy"
 	"github.com/tphakala/go-aac/internal/simdbuild"
+	"github.com/tphakala/go-aac/internal/tx"
 )
 
 // TestSIMDEnabledMatchesKernels asserts that what SIMDEnabled reports is what
@@ -44,6 +45,7 @@ func TestSIMDEnabledMatchesKernels(t *testing.T) {
 		"internal/mdct/fftstage_simd.go":       mdct.FFTStageIsSIMD,
 		"internal/psy/hpfilter_simd.go":        psy.HpFilterIsSIMD,
 		"internal/simdbuild/simdbuild_simd.go": simdbuild.Enabled,
+		"internal/tx/imdct_simd.go":            tx.IMDCTIsSIMD,
 	}
 	for file, got := range isSIMD {
 		if got != SIMDEnabled() {

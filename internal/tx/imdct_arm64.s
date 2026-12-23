@@ -1,0 +1,211 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+
+//go:build !noasm
+
+#include "textflag.h"
+
+// The Go 1.26 assembler has no mnemonic for the widening multiplies and the
+// rounding narrow, so they are WORD-encoded. SMULL, SMLAL and SMLSL form the
+// 64-bit sum of cmul and RSHRN adds 2^30, shifts right by 31 and keeps 32 bits.
+
+// TWIDDLE is transform: V6, V7 = the C's t1, t2 and V16, V17 = t5, t6.
+#define TWIDDLE() \
+	WORD $0x0EA0C046 /* SMULL V6.2D, V2.2S, V0.2S */ \
+	WORD $0x0EA18066 /* SMLAL V6.2D, V3.2S, V1.2S */ \
+	WORD $0x4EA0C05E /* SMULL2 V30.2D, V2.4S, V0.4S */ \
+	WORD $0x4EA1807E /* SMLAL2 V30.2D, V3.4S, V1.4S */ \
+	WORD $0x0F218CC6 /* RSHRN V6.2S, V6.2D, #31 */ \
+	WORD $0x4F218FC6 /* RSHRN2 V6.4S, V30.2D, #31 */ \
+	WORD $0x0EA0C067 /* SMULL V7.2D, V3.2S, V0.2S */ \
+	WORD $0x0EA1A047 /* SMLSL V7.2D, V2.2S, V1.2S */ \
+	WORD $0x4EA0C07E /* SMULL2 V30.2D, V3.4S, V0.4S */ \
+	WORD $0x4EA1A05E /* SMLSL2 V30.2D, V2.4S, V1.4S */ \
+	WORD $0x0F218CE7 /* RSHRN V7.2S, V7.2D, #31 */ \
+	WORD $0x4F218FC7 /* RSHRN2 V7.4S, V30.2D, #31 */ \
+	WORD $0x0EA0C090 /* SMULL V16.2D, V4.2S, V0.2S */ \
+	WORD $0x0EA1A0B0 /* SMLSL V16.2D, V5.2S, V1.2S */ \
+	WORD $0x4EA0C09E /* SMULL2 V30.2D, V4.4S, V0.4S */ \
+	WORD $0x4EA1A0BE /* SMLSL2 V30.2D, V5.4S, V1.4S */ \
+	WORD $0x0F218E10 /* RSHRN V16.2S, V16.2D, #31 */ \
+	WORD $0x4F218FD0 /* RSHRN2 V16.4S, V30.2D, #31 */ \
+	WORD $0x0EA0C0B1 /* SMULL V17.2D, V5.2S, V0.2S */ \
+	WORD $0x0EA18091 /* SMLAL V17.2D, V4.2S, V1.2S */ \
+	WORD $0x4EA0C0BE /* SMULL2 V30.2D, V5.4S, V0.4S */ \
+	WORD $0x4EA1809E /* SMLAL2 V30.2D, V4.4S, V1.4S */ \
+	WORD $0x0F218E31 /* RSHRN V17.2S, V17.2D, #31 */ \
+	WORD $0x4F218FD1 /* RSHRN2 V17.4S, V30.2D, #31 */
+
+// BUTTER is butterflies on the four quarters at R0, R3, R4, R5.
+#define BUTTER() \
+	VLD2 (R0), [V18.S4, V19.S4] \
+	VLD2 (R3), [V20.S4, V21.S4] \
+	VADD V6.S4, V16.S4, V22.S4 \
+	VADD V7.S4, V17.S4, V23.S4 \
+	VSUB V6.S4, V16.S4, V24.S4 \
+	VSUB V17.S4, V7.S4, V25.S4 \
+	VADD V22.S4, V18.S4, V26.S4 \
+	VADD V23.S4, V19.S4, V27.S4 \
+	VSUB V22.S4, V18.S4, V28.S4 \
+	VSUB V23.S4, V19.S4, V29.S4 \
+	VST2.P [V26.S4, V27.S4], 32(R0) \
+	VST2.P [V28.S4, V29.S4], 32(R4) \
+	VADD V25.S4, V20.S4, V26.S4 \
+	VADD V24.S4, V21.S4, V27.S4 \
+	VSUB V25.S4, V20.S4, V28.S4 \
+	VSUB V24.S4, V21.S4, V29.S4 \
+	VST2.P [V26.S4, V27.S4], 32(R3) \
+	VST2.P [V28.S4, V29.S4], 32(R5)
+
+// func srCombineAsm(z *complex32, cos *int32, n int)
+// R0, R3, R4, R5 walk the four quarters of z, R1 cos upwards and R6 cos downwards. V0 wre, V1 wim,
+// V2 to V5 the third and fourth quarter, V6, V7, V16, V17 the C's t1, t2, t5, t6.
+TEXT ·srCombineAsm(SB), NOSPLIT, $0-24
+	MOVD z+0(FP), R0
+	MOVD cos+8(FP), R1
+	MOVD n+16(FP), R2
+	ADD  R2<<3, R1, R6
+	SUB  $12, R6
+	ADD  R2<<4, R0, R3
+	ADD  R2<<4, R3, R4
+	ADD  R2<<4, R4, R5
+	LSR  $1, R2
+combine:
+	VLD1.P 16(R1), [V0.S4]
+	VLD1 (R6), [V31.S4]
+	SUB $16, R6
+	VREV64 V31.S4, V1.S4
+	VEXT $8, V1.B16, V1.B16, V1.B16
+	VLD2 (R4), [V2.S4, V3.S4]
+	VLD2 (R5), [V4.S4, V5.S4]
+	TWIDDLE()
+	BUTTER()
+	SUBS $1, R2
+	BNE combine
+	RET
+
+// func fft16CombineAsm(z *complex32, cos *int32)
+// One pass of srCombineAsm whose first lane is not twiddled.
+TEXT ·fft16CombineAsm(SB), NOSPLIT, $0-16
+	MOVD z+0(FP), R0
+	MOVD cos+8(FP), R1
+	ADD  $32, R0, R3
+	ADD  $64, R0, R4
+	ADD  $96, R0, R5
+	VLD1 (R1), [V0.S4]
+	ADD  $4, R1
+	VLD1 (R1), [V31.S4]
+	VREV64 V31.S4, V1.S4
+	VEXT $8, V1.B16, V1.B16, V1.B16
+	VLD2 (R4), [V2.S4, V3.S4]
+	VLD2 (R5), [V4.S4, V5.S4]
+	TWIDDLE()
+	VMOV V2.S[0], V6.S[0]
+	VMOV V3.S[0], V7.S[0]
+	VMOV V4.S[0], V16.S[0]
+	VMOV V5.S[0], V17.S[0]
+	BUTTER()
+	RET
+
+// func imdctPreAsm(z *complex32, src, m *int32, exp *complex32, half int)
+// V2 collects src[2*half-1-m[i]] and V3 src[m[i]]; R5 points at the last coefficient.
+TEXT ·imdctPreAsm(SB), NOSPLIT, $0-40
+	MOVD z+0(FP), R0
+	MOVD src+8(FP), R1
+	MOVD m+16(FP), R2
+	MOVD exp+24(FP), R3
+	MOVD half+32(FP), R4
+	ADD  R4<<3, R1, R5
+	SUB  $4, R5
+	LSR  $2, R4
+pre:
+	LDPSW 0(R2), (R6, R7)
+	LDPSW 8(R2), (R8, R9)
+	ADD   $16, R2
+	SUB R6<<2, R5, R11
+	ADD R6<<2, R1, R6
+	FMOVS (R11), F2
+	FMOVS (R6), F3
+	SUB R7<<2, R5, R12
+	ADD R7<<2, R1, R7
+	VLD1 (R12), V2.S[1]
+	VLD1 (R7), V3.S[1]
+	SUB R8<<2, R5, R13
+	ADD R8<<2, R1, R8
+	VLD1 (R13), V2.S[2]
+	VLD1 (R8), V3.S[2]
+	SUB R9<<2, R5, R14
+	ADD R9<<2, R1, R9
+	VLD1 (R14), V2.S[3]
+	VLD1 (R9), V3.S[3]
+	VLD2.P 32(R3), [V0.S4, V1.S4]
+	WORD $0x0EA0C046 // SMULL V6.2D, V2.2S, V0.2S
+	WORD $0x0EA1A066 // SMLSL V6.2D, V3.2S, V1.2S
+	WORD $0x4EA0C05E // SMULL2 V30.2D, V2.4S, V0.4S
+	WORD $0x4EA1A07E // SMLSL2 V30.2D, V3.4S, V1.4S
+	WORD $0x0F218CC6 // RSHRN V6.2S, V6.2D, #31
+	WORD $0x4F218FC6 // RSHRN2 V6.4S, V30.2D, #31
+	WORD $0x0EA1C047 // SMULL V7.2D, V2.2S, V1.2S
+	WORD $0x0EA08067 // SMLAL V7.2D, V3.2S, V0.2S
+	WORD $0x4EA1C05E // SMULL2 V30.2D, V2.4S, V1.4S
+	WORD $0x4EA0807E // SMLAL2 V30.2D, V3.4S, V0.4S
+	WORD $0x0F218CE7 // RSHRN V7.2S, V7.2D, #31
+	WORD $0x4F218FC7 // RSHRN2 V7.4S, V30.2D, #31
+	VST2.P [V6.S4, V7.S4], 32(R0)
+	SUBS $1, R4
+	BNE pre
+	RET
+
+// func imdctPostAsm(dst *int32, z, exp *complex32, quarter int)
+// The low half runs downwards from the middle (R8 dst, R9 z, R10 exp), the high half upwards (R5, R6, R7).
+TEXT ·imdctPostAsm(SB), NOSPLIT, $0-32
+	MOVD dst+0(FP), R0
+	MOVD z+8(FP), R1
+	MOVD exp+16(FP), R2
+	MOVD quarter+24(FP), R3
+	LSL  $3, R3, R4
+	ADD  R4, R0, R5
+	ADD  R4, R1, R6
+	ADD  R4, R2, R7
+	SUB  $32, R5, R8
+	SUB  $32, R6, R9
+	SUB  $32, R7, R10
+	LSR  $2, R3
+post:
+	VLD2 (R9), [V0.S4, V1.S4]
+	VLD2 (R10), [V2.S4, V3.S4]
+	VLD2.P 32(R6), [V4.S4, V5.S4]
+	VLD2.P 32(R7), [V6.S4, V7.S4]
+	SUB $32, R9
+	SUB $32, R10
+	WORD $0x0EA3C030 // SMULL V16.2D, V1.2S, V3.2S
+	WORD $0x0EA2A010 // SMLSL V16.2D, V0.2S, V2.2S
+	WORD $0x4EA3C03E // SMULL2 V30.2D, V1.4S, V3.4S
+	WORD $0x4EA2A01E // SMLSL2 V30.2D, V0.4S, V2.4S
+	WORD $0x0F218E10 // RSHRN V16.2S, V16.2D, #31
+	WORD $0x4F218FD0 // RSHRN2 V16.4S, V30.2D, #31
+	WORD $0x0EA2C032 // SMULL V18.2D, V1.2S, V2.2S
+	WORD $0x0EA38012 // SMLAL V18.2D, V0.2S, V3.2S
+	WORD $0x4EA2C03E // SMULL2 V30.2D, V1.4S, V2.4S
+	WORD $0x4EA3801E // SMLAL2 V30.2D, V0.4S, V3.4S
+	WORD $0x0F218FD5 // RSHRN V21.2S, V30.2D, #31
+	WORD $0x4F218E55 // RSHRN2 V21.4S, V18.2D, #31
+	WORD $0x0EA7C0B4 // SMULL V20.2D, V5.2S, V7.2S
+	WORD $0x0EA6A094 // SMLSL V20.2D, V4.2S, V6.2S
+	WORD $0x4EA7C0BE // SMULL2 V30.2D, V5.4S, V7.4S
+	WORD $0x4EA6A09E // SMLSL2 V30.2D, V4.4S, V6.4S
+	WORD $0x0F218E94 // RSHRN V20.2S, V20.2D, #31
+	WORD $0x4F218FD4 // RSHRN2 V20.4S, V30.2D, #31
+	WORD $0x0EA6C0B6 // SMULL V22.2D, V5.2S, V6.2S
+	WORD $0x0EA78096 // SMLAL V22.2D, V4.2S, V7.2S
+	WORD $0x4EA6C0BE // SMULL2 V30.2D, V5.4S, V6.4S
+	WORD $0x4EA7809E // SMLAL2 V30.2D, V4.4S, V7.4S
+	WORD $0x0F218FD1 // RSHRN V17.2S, V30.2D, #31
+	WORD $0x4F218ED1 // RSHRN2 V17.4S, V22.2D, #31
+	VREV64 V17.S4, V17.S4 // with the halves swapped above: im runs backwards
+	VREV64 V21.S4, V21.S4
+	VST2 [V16.S4, V17.S4], (R8)
+	SUB $32, R8
+	VST2.P [V20.S4, V21.S4], 32(R5)
+	SUBS $1, R3
+	BNE post
+	RET
