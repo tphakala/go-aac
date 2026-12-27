@@ -98,12 +98,14 @@ A clean full run needs an ffmpeg whose `aac` encoder has the `nmr` coder, such
 as the pinned build in [PROVENANCE.md](../PROVENANCE.md). Without it every nmr
 case fails in ffmpeg and the run fails.
 
-Next to a silent channel the nmr coder of FFmpeg spends little more than half of
-the bitrate: noise on one channel of a 200 kbps stream at 48 kHz comes out at
-107 kbps. go-aac gives the share of the silent channel to the other one and spends
-the whole 200 kbps, once the channel has been silent for half a second or from the
-start of the stream. A channel with faint noise that the encoder still finds
-audible keeps its share, and two identical channels are coded as FFmpeg does.
+At 64 kbps and more the nmr coder of FFmpeg leaves part of the bitrate unused next
+to a silent channel: with noise on the other channel at 48 kHz, 64 kbps come out as
+49, 128 as 85 and 200 as 107. go-aac gives the share of the silent channel to the
+other one, once the channel has been silent for half a second or from the start of
+the stream. It then spends the whole bitrate, up to what one channel can take: about
+288 kbps at 48 kHz and 264 kbps at 44.1 kHz, as in a mono stream. A channel in which
+the encoder finds something to code keeps its share, and faint noise, hum or a
+constant offset can be enough for that. Two identical channels keep their shares too.
 
 ## Validation
 
