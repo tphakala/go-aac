@@ -149,7 +149,8 @@ func TestNMRPauseKeepsShare(t *testing.T) {
 }
 
 // TestNMRIdleChannelsRerun requires one answer for all passes of a frame, and that a
-// pass that finds the channel busy counts for the frame.
+// pass that finds the channel busy counts for the frame. A quiet channel 0 has no use
+// for a share.
 func TestNMRIdleChannelsRerun(t *testing.T) {
 	e, err := New(Config{SampleRate: 48000, Channels: 2, Bitrate: 128000})
 	if err != nil {
@@ -160,18 +161,20 @@ func TestNMRIdleChannelsRerun(t *testing.T) {
 		ics.NumWindows, ics.NumSwb, ics.SwbSizes = 1, 1, []uint8{4}
 	}
 	for i, s := range []struct {
-		frame      int64
-		busy, want bool // channel 1; channel 0 is always busy
+		frame int64
+		busy  [2]bool
+		want  bool // for channel 1
 	}{
-		{1, true, false},
-		{1 + nmrIdleHold, false, false},
-		{1 + nmrIdleHold, false, false}, // a second pass is not a second idle frame
-		{2 + nmrIdleHold, false, true},
-		{2 + nmrIdleHold, true, false},
-		{2 + nmrIdleHold, false, false},
+		{1, [2]bool{true, true}, false},
+		{1 + nmrIdleHold, [2]bool{true, false}, false},
+		{1 + nmrIdleHold, [2]bool{true, false}, false}, // a second pass is not a second idle frame
+		{2 + nmrIdleHold, [2]bool{true, false}, true},
+		{2 + nmrIdleHold, [2]bool{false, false}, false},
+		{2 + nmrIdleHold, [2]bool{true, true}, false},
+		{2 + nmrIdleHold, [2]bool{true, false}, false},
 	} {
 		e.frameNum = s.frame
-		for ch, busy := range [2]bool{true, s.busy} {
+		for ch, busy := range s.busy {
 			e.psy.Ch[ch].PsyBands[0] = coder.PsyBand{Energy: float32(2 * b2i(busy)), Threshold: 1}
 		}
 		if got := e.nmrIdleChannels(); got != [2]bool{false, s.want} {

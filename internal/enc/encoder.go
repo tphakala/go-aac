@@ -118,8 +118,8 @@ type Encoder struct {
 	// coder (issue #45), so non-nil does NOT mean the NMR coder is live: gate
 	// on cfg.Coder == CoderNMR, never on nmr != nil.
 	nmr *coder.NMRState
-	// nmrShareUntil is the last frame in which each channel keeps its share of the
-	// NMR budget, see nmrIdleChannels.
+	// nmrShareUntil is the last frame in which each channel is sure to keep its share of
+	// the NMR budget, see nmrIdleChannels.
 	nmrShareUntil [2]int64
 
 	mdct1024 *mdct.MDCT
@@ -1051,15 +1051,17 @@ func (e *Encoder) encodeFrameRateLoop(chans int) {
 const nmrIdleHold = 24
 
 // nmrIdleChannels reports the channels of a pair whose share of the NMR budget can go
-// to the other one: idle past the hold, or since the start of the stream. It is not in
-// the C. It looks at the input channels, so it runs before nmrDecideStereo. A channel
-// that any pass of the rate loop finds busy keeps its share for the frame.
+// to the other one: idle past the hold, or since the start of the stream, next to a
+// busy channel. It is not in the C. It looks at the input channels, so it runs before
+// nmrDecideStereo. A channel that any pass of the rate loop finds busy keeps its share
+// for the frame.
 func (e *Encoder) nmrIdleChannels() (idle [2]bool) {
+	quiet := [2]bool{e.nmrIdle(0), e.nmrIdle(1)}
 	for ch := range idle {
-		if !e.nmrIdle(ch) {
+		if !quiet[ch] {
 			e.nmrShareUntil[ch] = e.frameNum + nmrIdleHold
 		}
-		idle[ch] = e.frameNum > e.nmrShareUntil[ch]
+		idle[ch] = e.frameNum > e.nmrShareUntil[ch] && !quiet[1-ch]
 	}
 	return idle
 }
