@@ -47,30 +47,33 @@ func kbps48(aus [][]byte) float64 {
 	return float64(n) * 8 * 48 / float64(len(aus)*frameSize)
 }
 
-// TestNMRSilentChannelRate requires the target rate next to a digitally silent
-// channel, from the start of the stream (issue #156). All streams come from one
-// encoder, so a channel that is silent in one was busy in an earlier one. At 200 kbps
+// TestNMRSilentChannelRate requires the target rate next to a silent channel, from the
+// start of the stream (issue #156). Silence is digital zero, or an offset far below
+// every threshold. All streams come from one encoder, so a channel that is silent in
+// one was busy in an earlier one. At 200 kbps
 // the reservoir of 1024 bits has to be in use, not full. At 320 kbps the channel gets
 // about the 6144 bits a frame that its buffer holds, 288 kbps.
 func TestNMRSilentChannelRate(t *testing.T) {
 	var e Encoder
 	for _, tc := range []struct {
 		bitrate  int
+		offset   float64
 		min, max float64 // kbps
 	}{
-		{200000, 194, 204},
-		{320000, 280, 295},
+		{200000, 0, 194, 204},
+		{200000, 1e-9, 194, 204},
+		{320000, 0, 280, 295},
 	} {
 		for silent := range 2 {
 			rng := rand.New(rand.NewSource(1))
 			aus := encodeStereo48(t, &e, tc.bitrate, 60, false, func(ch, _ int) float64 {
 				if ch == silent {
-					return 0
+					return tc.offset
 				}
 				return 0.2 * rng.NormFloat64()
 			})
 			if r := kbps48(aus[10:]); r < tc.min || r > tc.max || tc.bitrate == 200000 && e.nmr.RCFill > 800 {
-				t.Errorf("%d bps, channel %d silent: %.1f kbps, reservoir at %d bits", tc.bitrate, silent, r, e.nmr.RCFill)
+				t.Errorf("%d bps, channel %d at %g: %.1f kbps, reservoir at %d bits", tc.bitrate, silent, tc.offset, r, e.nmr.RCFill)
 			}
 		}
 	}
