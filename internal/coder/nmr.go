@@ -96,8 +96,9 @@ type NMRInput struct {
 	QScaleChannels   int   // bch: 2 under QSCALE, else channels
 	LastFramePBCount int   // s->last_frame_pb_count
 
-	// ExtraShares is how many shares of the budget this channel gets beyond its own,
-	// from channels with nothing to code. It is not in the C, which is the zero value.
+	// ExtraShares is how many other channels have nothing to code and leave their share
+	// of the budget to the rest: 0 to Channels-1. It is not in the C, which is the zero
+	// value.
 	ExtraShares int
 }
 
@@ -288,8 +289,9 @@ func (c *Coder) SearchForQuantizersNMR(in *NMRInput, st *NMRState,
 	rcGlobal := rcEligible && st.LamRC > 0.0
 
 	if in.BitresAlloc >= 0 {
-		destbits = int(float32(in.BitresAlloc*in.Channels/sharers) * (lambda / 120))
+		destbits = int(float32(in.BitresAlloc) * (lambda / 120))
 	}
+	destbits = destbits * in.Channels / sharers
 	if rcGlobal && in.BitresAlloc >= 0 {
 		// uniform CBR target: nominal rate plus fast reservoir repayment
 		tr := float64(float64(in.BitRate) * 1024.0 / float64(in.SampleRate))

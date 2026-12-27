@@ -73,3 +73,54 @@ func TestNMRIdleMatchesSearch(t *testing.T) {
 		}
 	}
 }
+
+// TestNMRExtraShares requires a channel with the second share of a pair to get the
+// whole budget of the frame, whichever term of the budget decides it.
+func TestNMRExtraShares(t *testing.T) {
+	const rate, budget = 48000, 2730 // bits of a frame at 128 kbps
+	var sce SingleChannelElement
+	var psy [128]PsyBand
+	ics := &sce.ICS
+	ics.NumWindows, ics.NumSwb, ics.SwbSizes = 1, int(tables.NumSwb1024[3]), tables.SwbSize1024[3]
+	ics.GroupLen[0] = 1
+	rng := rand.New(rand.NewSource(1))
+	start := 0
+	for g := range ics.NumSwb {
+		size := int(ics.SwbSizes[g])
+		ener := 0.0
+		for k := range size {
+			v := 1000 * rng.NormFloat64()
+			sce.Coeffs[start+k] = float32(v)
+			ener += v * v
+		}
+		psy[g] = PsyBand{Threshold: float32(ener / 1e4), Energy: float32(ener), Spread: 0.5}
+		start += size
+	}
+	lam := float32(0) // that spends the budget, from the first case
+	for _, tc := range []struct {
+		name  string
+		alloc int
+		st    NMRState
+		servo float32 // LamRC in units of lam
+		want  float64
+	}{
+		{"allocation", budget / 2, NMRState{}, 0, budget},
+		{"no allocation", -1, NMRState{}, 0, budget},
+		{"side bits", budget / 2, NMRState{SideInited: true, SideEMA: 1000}, 0, budget - 1000},
+		{"reservoir target", budget / 2, NMRState{}, 1, budget},
+		{"reservoir floor", budget / 2, NMRState{RCFill: 1024}, 1e4, budget},
+	} {
+		var c Coder
+		el, bands, st := sce, psy, tc.st
+		st.RCFrameNum, st.LamRC = 1, tc.servo*lam
+		c.SearchForQuantizersNMR(&NMRInput{BitRate: 128000, SampleRate: rate, Channels: 2, FrameNum: 1,
+			BitresAlloc: tc.alloc, Bandwidth: 20000, RateControlOK: true, QScaleChannels: 2,
+			ExtraShares: 1}, &st, &el, &bands, 120)
+		if got := float64(st.Counted[0]); math.Abs(got-tc.want) > 0.06*tc.want {
+			t.Errorf("%s: %v bits, want %v", tc.name, got, tc.want)
+		}
+		if lam == 0 {
+			lam = st.Lam[0]
+		}
+	}
+}
