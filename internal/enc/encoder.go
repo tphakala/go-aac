@@ -117,7 +117,11 @@ type Encoder struct {
 	// selects CoderNMR, and from then on it is retained across Reset for every
 	// coder (issue #45), so non-nil does NOT mean the NMR coder is live: gate
 	// on cfg.Coder == CoderNMR, never on nmr != nil.
-	nmr      *coder.NMRState
+	nmr *coder.NMRState
+	// nmrShareUntil is the last frame in which each channel is sure to keep its share of
+	// the NMR budget, see nmrIdleChannels.
+	nmrShareUntil [2]int64
+
 	mdct1024 *mdct.MDCT
 	mdct128  *mdct.MDCT
 	pb       *bits.Writer
@@ -729,6 +733,11 @@ func (e *Encoder) encodeFrameRateLoop(chans int) {
 			}
 		}
 
+		var idle [2]bool // not in the C, see nmrIdleChannels
+		if chans == 2 && e.cfg.Coder == CoderNMR {
+			idle = e.nmrIdleChannels()
+		}
+
 		// The NMR coder decides I/S and M/S BEFORE quantization, from the
 		// psy model (aacenc.c:1214-1220).
 		//
@@ -766,6 +775,11 @@ func (e *Encoder) encodeFrameRateLoop(chans int) {
 				rcFill:          e.nmr.RCFill,
 				haveNMR:         true,
 			}, cpe, &e.psy.Ch[0].PsyBands, &e.psy.Ch[1].PsyBands)
+			// The decision can give an idle channel something to code: the carrier
+			// of an intensity band, or the side of a mid/side band.
+			for ch := range idle {
+				idle[ch] = idle[ch] && e.nmrIdle(ch)
+			}
 		}
 
 		for ch := range chans {
@@ -833,6 +847,7 @@ func (e *Encoder) encodeFrameRateLoop(chans int) {
 					RateControlOK:    !e.cfg.StrictBitrate,
 					QScaleChannels:   e.cfg.Channels,
 					LastFramePBCount: e.lastFramePBCount,
+					ExtraShares:      b2i(idle[1-ch]),
 				}
 				e.cd.SearchForQuantizersNMR(in, e.nmr, &cpe.Ch[ch],
 					&e.psy.Ch[ch].PsyBands, e.lambda)
@@ -1028,6 +1043,31 @@ func (e *Encoder) encodeFrameRateLoop(chans int) {
 			return
 		}
 	}
+}
+
+// nmrIdleHold is how many frames in a row a channel has to be idle before the other
+// one gets its share, about half a second. A shorter pause keeps the budget of the C:
+// the other channel would empty the reservoir that the end of the pause needs.
+const nmrIdleHold = 24
+
+// nmrIdleChannels reports the channels of a pair whose share of the NMR budget can go
+// to the other one: idle past the hold, or since the start of the stream, next to a
+// busy channel. It is not in the C. It looks at the input channels, so it runs before
+// nmrDecideStereo. A channel that any pass of the rate loop finds busy keeps its share
+// for the frame.
+func (e *Encoder) nmrIdleChannels() (idle [2]bool) {
+	quiet := [2]bool{e.nmrIdle(0), e.nmrIdle(1)}
+	for ch := range idle {
+		if !quiet[ch] {
+			e.nmrShareUntil[ch] = e.frameNum + nmrIdleHold
+		}
+		idle[ch] = e.frameNum > e.nmrShareUntil[ch] && !quiet[1-ch]
+	}
+	return idle
+}
+
+func (e *Encoder) nmrIdle(ch int) bool {
+	return coder.NMRIdle(&e.cpe.Ch[ch], &e.psy.Ch[ch].PsyBands, e.bandwidth, e.cfg.SampleRate)
 }
 
 // fail records the first internal-invariant violation seen while writing the
