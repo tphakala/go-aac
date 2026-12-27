@@ -44,6 +44,11 @@ const (
 	nmrPNSMaxET  = 8.0
 	nmrPNSLam    = 100.0
 
+	// nmrFloorMax is the buffer of one channel in bits. The C divides by the channel
+	// count and never gets above it. A channel with the share of another one would, and
+	// a floor far above the 5800 bits of the cap makes lambda run away.
+	nmrFloorMax = 6144
+
 	nmrPremaskMin = 0.1 // pm_p1: premasking keeps at least this part of a threshold
 )
 
@@ -476,7 +481,7 @@ func (c *Coder) SearchForQuantizersNMR(in *NMRInput, st *NMRState,
 		hardcap := clip(int(5800.0*min(1.0, lambda/120.0)), 256, 5800)
 		// leaky-bucket window
 		rcCap := min(hardcap, (st.RCFill+rcRateFrame+rcBmax)/sharers)
-		rcFloor := max(0, (st.RCFill+rcRateFrame-rcBmax)/sharers)
+		rcFloor := min(max(0, (st.RCFill+rcRateFrame-rcBmax)/sharers), nmrFloorMax)
 		if tot > rcCap {
 			lam = c.nmrSolve(st, blo[:], bnc[:], cstep, act[:], nact, rcCap,
 				chosen[:], lam, 1e4, nmrCIters)
@@ -536,7 +541,7 @@ func (c *Coder) SearchForQuantizersNMR(in *NMRInput, st *NMRState,
 				(blo[act[k-1]] + chosen[act[k-1]]*nmrStep))
 		}
 		rcCap := min(hardcap, (st.RCFill+rcRateFrame+rcBmax)/sharers)
-		rcFloor := max(0, (st.RCFill+rcRateFrame-rcBmax)/sharers)
+		rcFloor := min(max(0, (st.RCFill+rcRateFrame-rcBmax)/sharers), nmrFloorMax)
 		if tot > rcCap {
 			lam = c.nmrSolve(st, blo[:], bnc[:], nmrStep, act[:], nact, rcCap,
 				chosen[:], lam, 1e4, nmrRCIters)

@@ -50,9 +50,8 @@ func kbps48(aus [][]byte) float64 {
 // TestNMRSilentChannelRate requires the target rate next to a digitally silent
 // channel, from the start of the stream (issue #156). All streams come from one
 // encoder, so a channel that is silent in one was busy in an earlier one. At 200 kbps
-// the reservoir of 1024 bits has to be in use, not full. At 320 kbps a frame needs more
-// than the 5800 bits a channel is planned with, and only the floor of the reservoir
-// window gets it there.
+// the reservoir of 1024 bits has to be in use, not full. At 320 kbps the channel gets
+// about the 6144 bits a frame that its buffer holds, 288 kbps.
 func TestNMRSilentChannelRate(t *testing.T) {
 	var e Encoder
 	for _, tc := range []struct {
@@ -60,7 +59,7 @@ func TestNMRSilentChannelRate(t *testing.T) {
 		min, max float64 // kbps
 	}{
 		{200000, 194, 204},
-		{320000, 300, 324},
+		{320000, 280, 295},
 	} {
 		for silent := range 2 {
 			rng := rand.New(rand.NewSource(1))
@@ -74,6 +73,27 @@ func TestNMRSilentChannelRate(t *testing.T) {
 				t.Errorf("%d bps, channel %d silent: %.1f kbps, reservoir at %d bits", tc.bitrate, silent, r, e.nmr.RCFill)
 			}
 		}
+	}
+}
+
+// TestNMRLoneChannelLambda has tones next to a silent channel at a rate that one channel
+// cannot spend. When the floor of the reservoir window asks for far more bits than its cap
+// allows, the two passes of the search pull lambda in opposite directions, and it runs
+// away.
+func TestNMRLoneChannelLambda(t *testing.T) {
+	var e Encoder
+	encodeStereo48(t, &e, 400000, 120, false, func(ch, i int) float64 {
+		if ch == 1 {
+			return 0
+		}
+		v := 0.0
+		for _, hz := range []float64{440, 1000, 2500, 6000, 9500} {
+			v += 0.1 * math.Sin(2*math.Pi*hz*float64(i)/48000)
+		}
+		return v
+	})
+	if e.nmr.LamRC > 1 {
+		t.Errorf("lambda of the servo is %g, want a fine quantizer", e.nmr.LamRC)
 	}
 }
 
