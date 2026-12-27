@@ -43,6 +43,8 @@ const (
 	nmrPNSNDGate = 4.0
 	nmrPNSMaxET  = 8.0
 	nmrPNSLam    = 100.0
+
+	nmrPremaskMin = 0.1 // pm_p1: premasking keeps at least this part of a threshold
 )
 
 // NMRState is the NMR coder's persistent per-band candidate cost curves, solver
@@ -88,6 +90,10 @@ type NMRInput struct {
 	RateControlOK    bool  // !QSCALE && bit_rate > 0 && bit_rate_tolerance != 0
 	QScaleChannels   int   // bch: 2 under QSCALE, else channels
 	LastFramePBCount int   // s->last_frame_pb_count
+
+	// ExtraShares is how many shares of the budget this channel gets beyond its own,
+	// from channels with nothing to code. It is not in the C, which is the zero value.
+	ExtraShares int
 }
 
 // nmrSolve runs the Viterbi over the coding sequence act[0..nact-1] with
@@ -180,9 +186,33 @@ func nmrBail(sce *SingleChannelElement) {
 	}
 }
 
+// NMRIdle reports whether SearchForQuantizersNMR has nothing to code in the channel:
+// no band below the cutoff is above its threshold. It is not in the C. In a short
+// frame it takes the lowest threshold that premasking can leave, so it may miss an
+// idle channel but never reports one that gets coded.
+func NMRIdle(sce *SingleChannelElement, psy *[128]PsyBand, bandwidth, sampleRate int) bool {
+	cutoff := bandwidth * 2 * (1024 / sce.ICS.NumWindows) / sampleRate
+	part := float32(1.0)
+	if sce.ICS.WindowSequence[0] == EightShortSequence {
+		part = nmrPremaskMin
+	}
+	for w := range sce.ICS.NumWindows {
+		start := 0
+		for g := range sce.ICS.NumSwb {
+			b := &psy[w*16+g]
+			if start < cutoff && b.Threshold != 0.0 && b.Energy > b.Threshold*part {
+				return false
+			}
+			start += int(sce.ICS.SwbSizes[g])
+		}
+	}
+	return true
+}
+
 // SearchForQuantizersNMR selects scalefactor indices, band codebooks and
 // PNS decisions with the NMR trellis and runs the coder's self rate
-// control. Mirrors aaccoder_nmr.h:search_for_quantizers_nmr @ d09d5afc3a.
+// control. Mirrors aaccoder_nmr.h:search_for_quantizers_nmr @ d09d5afc3a,
+// except that NMRInput.ExtraShares changes the divisor of the budget.
 // The complexity waiver covers a faithful port of a single 490-line C
 // function; splitting it would break the line-by-line mapping to the
 // pinned source (docs/porting-guide.md ground rule 1).
@@ -217,6 +247,10 @@ func (c *Coder) SearchForQuantizersNMR(in *NMRInput, st *NMRState,
 
 	st.Counted[in.CurChannel] = 0
 
+	// The C divides the budget by the channel count even when a channel has
+	// nothing to code, and that part of the rate is lost (issue #156).
+	sharers := in.Channels - in.ExtraShares
+
 	// Global-lambda RC: bypassed for VBR and the bootstrap frame.
 	rcEligible := in.RateControlOK
 	// Leaky-bucket reservoir bounds.
@@ -249,18 +283,18 @@ func (c *Coder) SearchForQuantizersNMR(in *NMRInput, st *NMRState,
 	rcGlobal := rcEligible && st.LamRC > 0.0
 
 	if in.BitresAlloc >= 0 {
-		destbits = int(float32(in.BitresAlloc) * (lambda / 120))
+		destbits = int(float32(in.BitresAlloc*in.Channels/sharers) * (lambda / 120))
 	}
 	if rcGlobal && in.BitresAlloc >= 0 {
 		// uniform CBR target: nominal rate plus fast reservoir repayment
 		tr := float64(float64(in.BitRate) * 1024.0 / float64(in.SampleRate))
 		tf := float64(float64(st.RCFill) / 2.0)
-		destbits = int((tr + tf) / float64(in.Channels))
+		destbits = int((tr + tf) / float64(sharers))
 	}
 	destbits = min(destbits, 5800)
 	// honest budget: subtract the measured non-trellis overhead
 	if st.SideInited {
-		destbits = clip(destbits-int(st.SideEMA/float32(in.Channels)), 64, 5800)
+		destbits = clip(destbits-int(st.SideEMA/float32(sharers)), 64, 5800)
 	}
 
 	// Apply the held transient burst factor.
@@ -275,7 +309,7 @@ func (c *Coder) SearchForQuantizersNMR(in *NMRInput, st *NMRState,
 	// window's threshold toward the preceding windows', and flat-residual
 	// flattens each window's thresholds to their per-window mean.
 	if sce.ICS.WindowSequence[0] == EightShortSequence {
-		const pmP1, pmP2, pmP3 = 0.1, 2.0, 4.0
+		const pmP1, pmP2, pmP3 = nmrPremaskMin, 2.0, 4.0
 		for g := range sce.ICS.NumSwb {
 			t1 := float32(fmath.MaxFloat32)
 			t2 := float32(fmath.MaxFloat32)
@@ -441,8 +475,8 @@ func (c *Coder) SearchForQuantizersNMR(in *NMRInput, st *NMRState,
 		}
 		hardcap := clip(int(5800.0*min(1.0, lambda/120.0)), 256, 5800)
 		// leaky-bucket window
-		rcCap := min(hardcap, (st.RCFill+rcRateFrame+rcBmax)/in.Channels)
-		rcFloor := max(0, (st.RCFill+rcRateFrame-rcBmax)/in.Channels)
+		rcCap := min(hardcap, (st.RCFill+rcRateFrame+rcBmax)/sharers)
+		rcFloor := max(0, (st.RCFill+rcRateFrame-rcBmax)/sharers)
 		if tot > rcCap {
 			lam = c.nmrSolve(st, blo[:], bnc[:], cstep, act[:], nact, rcCap,
 				chosen[:], lam, 1e4, nmrCIters)
@@ -501,8 +535,8 @@ func (c *Coder) SearchForQuantizersNMR(in *NMRInput, st *NMRState,
 			tot += scalefactorBits((blo[act[k]] + chosen[act[k]]*nmrStep) -
 				(blo[act[k-1]] + chosen[act[k-1]]*nmrStep))
 		}
-		rcCap := min(hardcap, (st.RCFill+rcRateFrame+rcBmax)/in.Channels)
-		rcFloor := max(0, (st.RCFill+rcRateFrame-rcBmax)/in.Channels)
+		rcCap := min(hardcap, (st.RCFill+rcRateFrame+rcBmax)/sharers)
+		rcFloor := max(0, (st.RCFill+rcRateFrame-rcBmax)/sharers)
 		if tot > rcCap {
 			lam = c.nmrSolve(st, blo[:], bnc[:], nmrStep, act[:], nact, rcCap,
 				chosen[:], lam, 1e4, nmrRCIters)

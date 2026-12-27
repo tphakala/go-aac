@@ -98,6 +98,13 @@ A clean full run needs an ffmpeg whose `aac` encoder has the `nmr` coder, such
 as the pinned build in [PROVENANCE.md](../PROVENANCE.md). Without it every nmr
 case fails in ffmpeg and the run fails.
 
+Next to a silent channel the nmr coder of FFmpeg spends little more than half of
+the bitrate: noise on one channel of a 200 kbps stream at 48 kHz comes out at
+107 kbps. go-aac gives the share of the silent channel to the other one and spends
+the whole 200 kbps, once the channel has been silent for half a second or from the
+start of the stream. A channel with faint noise that the encoder still finds
+audible keeps its share, and two identical channels are coded as FFmpeg does.
+
 ## Validation
 
 go-aac is a faithful port of FFmpeg's AAC encoder and fixed-point decoder at a
