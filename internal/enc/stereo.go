@@ -129,22 +129,34 @@ func nmrISImageMasked(cpe *coder.ChannelElement, w, g, start, length, gl int,
 // ener0 and ener1 are sums over the given number of lines.
 //
 // The C has no such check and loses the treble of a channel next to a nearly
-// idle one (issue #145). A band refused here stays L/R. M/S is no way out: mid
-// and side are then equally loud, and their noise lands in the idle channel. The
-// C falls back to M/S above the intensity rate, where no band takes a position
-// and isPos stays 0, so the position limit keeps M/S to pairs within 90 dB.
-func nmrISDecodable(ener0, ener1, lines float32, isPos int, allowIS bool) (pos int, ok bool) {
+// idle one (issue #145). A band refused here stays L/R. Next to an idle channel
+// M/S is no way out, see nmrMSPays.
+func nmrISDecodable(ener0, ener1, lines float32, isPos int) (pos int, ok bool) {
 	// Positions move by at most ScaleMaxDiff from one intensity band to the next.
 	// Past that, right comes out at the wrong level in every decoder.
 	want := coder.IntensityPosition(ener0 / ener1)
 	pos = fmath.Clipi(want, isPos-coder.ScaleMaxDiff, isPos+coder.ScaleMaxDiff)
 	// The carrier has the level of left. When left is idle, a fixed-point decoder
 	// rounds it away, whatever the gain for right.
-	carried := !allowIS || ener0 >= nmrISMinCarrier*lines
+	carried := ener0 >= nmrISMinCarrier*lines
 	// When both channels are quiet, neither error is audible as long as right does
 	// not come out louder than it was, or at least not louder than left.
 	quiet := max(ener0, ener1) < nmrISLoud*lines
 	return pos, pos == want && carried || quiet && pos >= min(want, 0)
+}
+
+// nmrMSPays reports whether M/S codes a band in fewer bits than L/R does at the
+// same noise, given the energies of left and right and their dot product. That
+// takes 4*mid*side < left*right, with mid and side as in nmrApplyMSBand, and
+// mid, side = (left + right +- 2*dot)/4 turns it into the form used here. It
+// holds up to a level difference of 7.7 dB, less when the channels are not alike.
+//
+// The C has no such check. Where it may not use intensity stereo, above its rate
+// or with the tool off, it codes every band that passes nmrISImageMasked as M/S.
+// Next to a quiet channel mid and side are then equally loud, and their noise lands
+// in the quiet one, where it can be louder than the signal (issue #152).
+func nmrMSPays(ener0, ener1, dot float32) bool {
+	return fmath.Absf(ener0-ener1) < 2*fmath.Absf(dot)
 }
 
 // nmrApplyISBand recodes one band's window group as intensity stereo in
@@ -187,8 +199,9 @@ const smallestNormal = 1.1754943508222875e-38
 // nmrDecideStereo makes the per-band stereo-mode decision (L/R vs M/S vs
 // intensity) for the NMR coder before quantization, from the
 // psychoacoustic model alone. Mirrors aacenc.c:nmr_decide_stereo
-// @ d09d5afc3a, except for the nmrISDecodable check. The complexity waiver covers
-// a faithful port of a single C function (docs/porting-guide.md ground rule 1).
+// @ d09d5afc3a, except for the nmrISDecodable and nmrMSPays checks. The complexity
+// waiver covers a faithful port of a single C function (docs/porting-guide.md
+// ground rule 1).
 //
 //nolint:gocognit,gocyclo // faithful port of one C function, see doc comment
 func nmrDecideStereo(in stereoInput, cpe *coder.ChannelElement,
@@ -279,21 +292,20 @@ func nmrDecideStereo(in stereoInput, cpe *coder.ChannelElement,
 					ener0, ener1, dot, minthr0, minthr1,
 					&scale, &sr, &p)
 
-			pos := isPos
-			if isOK { // not in the C
-				pos, isOK = nmrISDecodable(ener0, ener1, float32(length*gl), isPos, allowIS)
-			}
-
 			switch {
 			case msOK:
 				nmrApplyMSBand(cpe, psy0, psy1, w, g, start, length, gl)
 			case isOK && allowIS:
-				nmrApplyISBand(cpe, psy0, psy1, w, g, start, length, gl,
-					scale, sr, p, ener0, ener1)
-				isPos = pos
-				isCount++
+				if pos, ok := nmrISDecodable(ener0, ener1, float32(length*gl), isPos); ok { // not in the C
+					nmrApplyISBand(cpe, psy0, psy1, w, g, start, length, gl,
+						scale, sr, p, ener0, ener1)
+					isPos = pos
+					isCount++
+				}
 			case isOK && in.midSide != 0:
-				nmrApplyMSBand(cpe, psy0, psy1, w, g, start, length, gl)
+				if nmrMSPays(ener0, ener1, dot) { // not in the C
+					nmrApplyMSBand(cpe, psy0, psy1, w, g, start, length, gl)
+				}
 			}
 			// else: keep full L/R stereo
 			start += length
