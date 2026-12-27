@@ -57,7 +57,7 @@ var metrics = []metric{
 // reportSchemaVersion is the JSON report's layout version. Bump it on any
 // breaking change to the field set so a consumer can tell one layout from the
 // next; it is emitted as the first field of every report.
-const reportSchemaVersion = 1
+const reportSchemaVersion = 2
 
 // report is the whole run: provenance header plus every case, measured or
 // failed.
@@ -75,26 +75,13 @@ type report struct {
 	Cases         []caseResult  `json:"cases"`
 }
 
-// caseFailure is one case that produced no result. Expected marks a
-// knownFailures case that failed for its listed reason.
+// caseFailure is one case that produced no result.
 type caseFailure struct {
 	Program    string `json:"program"`
 	SampleRate int    `json:"sample_rate"`
 	Kbps       int    `json:"kbps"`
 	Coder      string `json:"coder"`
 	Error      string `json:"error"`
-	Expected   bool   `json:"expected"`
-}
-
-// expectedFailures counts the failures marked Expected; Failed includes them.
-func (r *report) expectedFailures() int {
-	n := 0
-	for i := range r.Failures {
-		if r.Failures[i].Expected {
-			n++
-		}
-	}
-	return n
 }
 
 // summaryKey groups the summary by sample rate, bitrate, AND coder. Keying on
@@ -209,20 +196,16 @@ func writeMarkdown(w io.Writer, r *report) error {
 	if r.LibFDK {
 		libfdk = "present"
 	}
-	fmt.Fprintf(&b, "- Generated: %s\n- go-aac: %s\n- Reference encoder: ffmpeg aac (%s)\n- libfdk_aac: %s\n- External metrics: %s\n- Program length: %d s\n- Cases: %d attempted, %d failed (%d expected)\n\n",
-		r.GeneratedUTC, r.GoAACRev, r.FFmpegVersion, libfdk, orNone(r.Tools), r.Seconds, r.Attempted, r.Failed, r.expectedFailures())
+	fmt.Fprintf(&b, "- Generated: %s\n- go-aac: %s\n- Reference encoder: ffmpeg aac (%s)\n- libfdk_aac: %s\n- External metrics: %s\n- Program length: %d s\n- Cases: %d attempted, %d failed\n\n",
+		r.GeneratedUTC, r.GoAACRev, r.FFmpegVersion, libfdk, orNone(r.Tools), r.Seconds, r.Attempted, r.Failed)
 	fmt.Fprintf(&b, "Metrics: SNR, BandSNR (bins at or below %.0f kHz), SegSNR, MOS (ViSQOL MOS-LQO), ODG (PEAQ basic): higher is better. LSD, PreEcho: lower is better. Bandwidth (kHz) is informational and is not scored. delta is go-aac minus the reference in that table. Lag is the measured alignment in samples: %d for go-aac and ffmpeg's aac encoder, about %d for libfdk_aac. n/a means the figure was not measured (the external tool was absent) or is undefined for that program (no attack detected, no active frame).\n\n",
 		quality.BandLimitHz/1000, goaacDelay, 2*goaacDelay)
 
 	if len(r.Failures) > 0 {
-		b.WriteString("## Failed cases\n\n| Program | Hz | kbps | coder | expected | error |\n|---|---|---|---|---|---|\n")
+		b.WriteString("## Failed cases\n\n| Program | Hz | kbps | coder | error |\n|---|---|---|---|---|\n")
 		for i := range r.Failures {
 			f := &r.Failures[i]
-			expected := "no"
-			if f.Expected {
-				expected = "yes"
-			}
-			fmt.Fprintf(&b, "| %s | %d | %d | %s | %s | %s |\n", cell(f.Program), f.SampleRate, f.Kbps, cell(f.Coder), expected, cell(f.Error))
+			fmt.Fprintf(&b, "| %s | %d | %d | %s | %s |\n", cell(f.Program), f.SampleRate, f.Kbps, cell(f.Coder), cell(f.Error))
 		}
 		b.WriteString("\n")
 	}

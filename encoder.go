@@ -94,6 +94,10 @@ const (
 	// of 48 kHz mono at the default bitrate on a Raspberry Pi 5 took 408 ms
 	// against CoderNMR's 198 ms on broadband noise, and 2430 ms against
 	// 205 ms on a 1400 Hz tone.
+	//
+	// A frame that the search cannot bring below the frame size limit, on
+	// which FFmpeg never returns, is coded with CoderFast, and the next one
+	// with this search again.
 	CoderTwoLoop
 	// CoderFast is the constrained two-loop heuristic, which skips the
 	// more expensive adjustments. In the measurements above it was the

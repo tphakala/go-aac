@@ -185,6 +185,33 @@ func TestBuildJobsSkipsOverCeiling(t *testing.T) {
 	}
 }
 
+// TestBuildJobsSkipsFFmpegHang: exactly the case that ffmpegHangs names is dropped,
+// not its neighbours and not a corpus file of the same name.
+func TestBuildJobsSkipsFFmpegHang(t *testing.T) {
+	gen := func(_, n int) [][]float64 { return [][]float64{make([]float64, n)} }
+	o := &options{
+		rates:    []int{44100, 48000},
+		bitrates: []int{96, 128},
+		coders:   []aac.Coder{aac.CoderNMR, aac.CoderTwoLoop},
+		programs: []quality.Program{
+			{Name: "bird-chirps", Channels: 1, Gen: gen},
+			{Name: "pink-noise", Channels: 1, Gen: gen},
+			{Name: "bird-chirps", Channels: 1, SampleRate: 44100, Gen: gen},
+		},
+		seconds: 1,
+	}
+	jobs := buildJobs(t.Context(), o, io.Discard)
+	if len(jobs) != 19 { // 8 for each synthetic program and 4 for the file, less one
+		t.Errorf("%d jobs, want 19", len(jobs))
+	}
+	for _, j := range jobs {
+		if s := j.spec; s.Program.Name == "bird-chirps" && s.Program.SampleRate == 0 &&
+			s.SampleRate == 44100 && s.Kbps == 128 && s.Coder == aac.CoderTwoLoop {
+			t.Error("the case that hangs ffmpeg is in the grid")
+		}
+	}
+}
+
 // TestCaseCeilingKbps pins the per-case ceiling against hand-computed values and
 // against the global constant at its maximum operating point.
 func TestCaseCeilingKbps(t *testing.T) {

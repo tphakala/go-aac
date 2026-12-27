@@ -22,9 +22,8 @@ import (
 	"github.com/tphakala/go-aac/internal/quality"
 )
 
-// Exit codes: success is 0, a run where some case failed unexpectedly (see
-// knownFailures) is 1, setup errors (flags, missing ffmpeg) are 2, and an
-// interrupted run (Ctrl-C) is 3.
+// Exit codes: success is 0, a run where some case failed is 1, setup errors
+// (flags, missing ffmpeg) are 2, and an interrupted run (Ctrl-C) is 3.
 const (
 	exitOK          = 0
 	exitCases       = 1
@@ -202,7 +201,7 @@ func run(ctx context.Context, args []string, errw io.Writer) int {
 		rep.Tools = append(rep.Tools, "peaq-odg")
 	}
 
-	unexpected, err := runGrid(ctx, tl, o, workDir, rep, errw)
+	failed, err := runGrid(ctx, tl, o, workDir, rep, errw)
 	if err != nil {
 		return fail(errw, err)
 	}
@@ -213,16 +212,16 @@ func run(ctx context.Context, args []string, errw io.Writer) int {
 		logf(errw, "quality: interrupted, leaving any previous report in place\n")
 		return exitInterrupted
 	}
-	rep.Failed = len(rep.Failures)
-	rep.Attempted = len(rep.Cases) + rep.Failed
+	rep.Failed = failed
+	rep.Attempted = len(rep.Cases) + failed
 	if err := writeFile(o.out, func(f *os.File) error { return writeMarkdown(f, rep) }); err != nil {
 		return fail(errw, err)
 	}
 	if err := writeFile(o.jsonOut, func(f *os.File) error { return writeJSON(f, rep) }); err != nil {
 		return fail(errw, err)
 	}
-	logf(errw, "wrote %s and %s (%d cases, %d failed, %d of them expected)\n", o.out, o.jsonOut, len(rep.Cases), rep.Failed, rep.expectedFailures())
-	if unexpected > 0 {
+	logf(errw, "wrote %s and %s (%d cases, %d failed)\n", o.out, o.jsonOut, len(rep.Cases), failed)
+	if failed > 0 {
 		return exitCases
 	}
 	return exitOK
@@ -250,10 +249,10 @@ func caseCeilingKbps(channels, sampleRate int) int {
 // buildJobs expands the (rate, program, bitrate, coder) grid into the dispatch
 // list, generating and quantizing each program's reference once per sample
 // rate and reusing it across bitrates and coders. Rates a program cannot
-// serve, empty programs, and bitrates above the case's per-channel buffer-model
-// ceiling are logged and dropped here so the job list holds only real cases. It
-// checks ctx before each reference generation so a Ctrl-C during this phase
-// stops promptly instead of building out the whole grid.
+// serve, empty programs, bitrates above the case's per-channel buffer-model
+// ceiling, and the case that ffmpegHangs names are logged and dropped here so
+// the job list holds only real cases. It checks ctx before each reference generation
+// so a Ctrl-C during this phase stops promptly instead of building out the whole grid.
 func buildJobs(ctx context.Context, o *options, errw io.Writer) []caseJob {
 	var jobs []caseJob
 	for _, sr := range o.rates {
@@ -283,11 +282,12 @@ func buildJobs(ctx context.Context, o *options, errw io.Writer) []caseJob {
 					continue
 				}
 				for _, coder := range o.coders {
-					jobs = append(jobs, caseJob{
-						idx:  len(jobs) + 1,
-						spec: caseSpec{Program: p, SampleRate: sr, Kbps: kbps, Coder: coder, Seconds: o.seconds},
-						ref:  ref,
-					})
+					spec := caseSpec{Program: p, SampleRate: sr, Kbps: kbps, Coder: coder, Seconds: o.seconds}
+					if spec.ffmpegHangs() {
+						logf(errw, "skip: %s at %d Hz %d kbps %s: ffmpeg never returns on it\n", p.Name, sr, kbps, coderName(coder))
+						continue
+					}
+					jobs = append(jobs, caseJob{idx: len(jobs) + 1, spec: spec, ref: ref})
 				}
 			}
 		}
@@ -313,11 +313,10 @@ func genRef(p quality.Program, sampleRate, seconds int) [][]float64 {
 
 // runGrid runs every case concurrently (up to o.jobs at a time), appending
 // results and failures to rep in deterministic grid order and returning how
-// many cases failed unexpectedly. Only setup-class errors (a work directory
-// that cannot be created) are returned; a per-case failure is counted, not
-// fatal. A cancelled context (Ctrl-C) stops dispatch and returns what completed
-// so far; run() then discards that partial result and exits with
-// exitInterrupted.
+// many cases failed. Only setup-class errors (a work directory that cannot be
+// created) are returned; a per-case failure is counted, not fatal. A cancelled
+// context (Ctrl-C) stops dispatch and returns what completed so far; run() then
+// discards that partial result and exits with exitInterrupted.
 func runGrid(ctx context.Context, tl tools, o *options, workDir string, rep *report, errw io.Writer) (int, error) {
 	jobs := buildJobs(ctx, o, errw)
 	total := len(jobs)
@@ -381,14 +380,10 @@ dispatch:
 			if err != nil {
 				f := &caseFailure{
 					Program: j.spec.Program.Name, SampleRate: j.spec.SampleRate, Kbps: j.spec.Kbps, Coder: coderName(j.spec.Coder),
-					Error: err.Error(), Expected: errors.Is(err, j.spec.expectedError()),
+					Error: err.Error(),
 				}
 				failures[ji] = f
-				label := "FAILED"
-				if f.Expected {
-					label = "FAILED (expected)"
-				}
-				logf(logw, "[%d/%d] %s %d Hz %d kbps %s: %s: %v\n", j.idx, total, f.Program, f.SampleRate, f.Kbps, f.Coder, label, err)
+				logf(logw, "[%d/%d] %s %d Hz %d kbps %s: FAILED: %v\n", j.idx, total, f.Program, f.SampleRate, f.Kbps, f.Coder, err)
 				return // leave the dir in place for inspection
 			}
 			results[ji] = &res
@@ -416,7 +411,7 @@ dispatch:
 			rep.Failures = append(rep.Failures, *failures[ji])
 		}
 	}
-	return len(rep.Failures) - rep.expectedFailures(), nil
+	return len(rep.Failures), nil
 }
 
 // logf writes a progress or diagnostic line; a failed write to the log sink is

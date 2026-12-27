@@ -101,7 +101,7 @@ func TestSummarizeSplitsByCoder(t *testing.T) {
 func TestWriteMarkdownAndJSON(t *testing.T) {
 	rep := &report{SchemaVersion: reportSchemaVersion, GeneratedUTC: "2026-09-11T00:00:00Z", GoAACRev: "abc1234",
 		FFmpegVersion: "ffmpeg version n7.1", LibFDK: false, Seconds: 6, Attempted: 6, Failed: 1, Cases: sampleCases(),
-		Failures: []caseFailure{{Program: "f", SampleRate: 44100, Kbps: 128, Coder: "twoloop", Error: "line 1\nline|2", Expected: true}}}
+		Failures: []caseFailure{{Program: "f", SampleRate: 44100, Kbps: 128, Coder: "twoloop", Error: "line 1\nline|2"}}}
 	var md bytes.Buffer
 	if err := writeMarkdown(&md, rep); err != nil {
 		t.Fatal(err)
@@ -128,8 +128,8 @@ func TestWriteMarkdownAndJSON(t *testing.T) {
 	for _, want := range []string{
 		"go-aac versus ffmpeg quality report", "ffmpeg version n7.1", "abc1234",
 		"libfdk_aac: absent in this ffmpeg build", "## Versus ffmpeg aac", "### 44100 Hz", "### 48000 Hz",
-		"## Summary", notMeasured, "External metrics: none", "6 attempted, 1 failed (1 expected)", "2/3",
-		"| f | 44100 | 128 | twoloop | yes | line 1 line\\|2 |",
+		"## Summary", notMeasured, "External metrics: none", "6 attempted, 1 failed", "2/3",
+		"| f | 44100 | 128 | twoloop | line 1 line\\|2 |",
 	} {
 		if !strings.Contains(s, want) {
 			t.Fatalf("markdown missing %q:\n%s", want, s)
@@ -160,7 +160,6 @@ func TestWriteMarkdownAndJSON(t *testing.T) {
 			Kbps       int    `json:"kbps"`
 			Coder      string `json:"coder"`
 			Error      string `json:"error"`
-			Expected   bool   `json:"expected"`
 		} `json:"failures"`
 		Cases []struct {
 			Program string `json:"program"`

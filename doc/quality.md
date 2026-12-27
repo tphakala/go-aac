@@ -82,21 +82,17 @@ the full go-aac-versus-ffmpeg (native `aac`, and `libfdk_aac` when the build
 has it) comparison report, per program, bitrate, and coder, with optional
 ViSQOL and PEAQ columns when those binaries are present.
 
-One case in the full report is expected to fail. Encoding the synthetic
-`bird-chirps` program at 44.1 kHz and 128 kbps with the twoloop coder makes the
-rate control stop moving: lambda pins at its floor while the frame stays at the
-buffer ceiling, so every further pass quantizes identically. FFmpeg's C encoder
-has the same loop with no exit and spins forever on that input (the pinned build
-ignores SIGTERM while it does), so the harness does not start ffmpeg on this
-case. go-aac detects the condition and returns an error (`enc: rate control
-cannot converge at 128000 bps, 44100 Hz`) instead of hanging. `task quality`
-lists the case under "Failed cases", counts it as `1 failed (1 expected)` and
-still exits 0. Any other failed case fails the run, and so does this one if it
-starts to pass or fails for another reason. It is not a quality regression, and
-that configuration is not in the committed gate grid (64 and 192 kbps). The
-other cases in a run over both sample rates, 64 to 192 kbps and all three coders
-completed. A 1 kHz tone after a click also reaches the state in twoloop, at 48 kHz
-and 128 kbps; which real signals could reach it has not been characterised.
+On some input the twoloop coder cannot bring a frame below the buffer ceiling,
+whatever lambda is, for example on the synthetic `bird-chirps` program at
+44.1 kHz and 128 kbps, or on noise or a click that starts after silence. FFmpeg's
+C encoder spins forever there (the pinned build ignores SIGTERM while it does).
+go-aac codes that frame with the fast coder and goes on with twoloop. The full
+report leaves this one `bird-chirps` case out, with a `skip:` line in the log,
+because ffmpeg would never return on it. The other cases at 64, 96, 128 and
+192 kbps complete, over both sample rates and all three coders, and any failed
+case fails the run. At some bitrates between those, such as 112 or 160 kbps,
+ffmpeg hangs on `bird-chirps` with twoloop at 44.1 kHz too; such a case is not
+skipped and fails after five minutes.
 
 A clean full run needs an ffmpeg whose `aac` encoder has the `nmr` coder, such
 as the pinned build in [PROVENANCE.md](../PROVENANCE.md). Without it every nmr
