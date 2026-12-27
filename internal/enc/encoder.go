@@ -46,8 +46,7 @@ var ErrInvalidAudio = errors.New("enc: input contains (near) NaN/Inf")
 // ErrRateControlStuck reports that the ABR rate loop can make no further
 // progress: lambda is pinned at a clamp while the frame stays at the buffer
 // ceiling, where the C spins forever (aacenc.c:1309-1350 @ d09d5afc3a).
-// The root package does not map it; tools/quality matches it to recognize its
-// known failure.
+// The root package does not map it.
 var ErrRateControlStuck = errors.New("enc: rate control cannot converge")
 
 // CoderKind selects the quantizer search strategy. Mirrors enum AACCoder
@@ -99,8 +98,8 @@ type Encoder struct {
 	// bitstream writer, where the C would call av_assert0 and abort(). The band
 	// iterators take callbacks that cannot return an error, so it is recorded
 	// here and surfaced by EncodeFrame instead of panicking in the caller's
-	// process. Cleared by Reset, and by encodeFrameOrAttenuate before its second
-	// run.
+	// process. Cleared by Reset, and by encodeFrameOrAttenuate before it runs
+	// a frame again.
 	err error
 	// clipWhole replaces avoidClipping, which scales only the bands the C reaches,
 	// by attenuateSpectrum. Set by encodeFrameOrAttenuate, cleared by Reset.
@@ -551,6 +550,13 @@ func (e *Encoder) analyzeWindowAndTransform(ch int, flush bool) error {
 // has no output for the rest of the stream either, and a later loud frame would
 // otherwise be scaled in part again.
 //
+// A twoloop frame that is still stuck is coded with the fast coder, on input where the
+// C never returns either. The inner loop of twoloop repeats its last step only while
+// SfIdx[0] is below 217 (twoloop.go). After silence that entry can belong to a zeroed
+// band, which reaches the limit in the first pass and stays there; the search then
+// refines faster than it coarsens, whatever lambda is. The next frame uses twoloop
+// again and starts from the lambda the fast run leaves.
+//
 // An error from an earlier frame stays: that frame is missing from the stream.
 func (e *Encoder) encodeFrameOrAttenuate(chans int) {
 	if e.err != nil {
@@ -563,24 +569,36 @@ func (e *Encoder) encodeFrameOrAttenuate(chans int) {
 		nmrLam, nmrLamRC = e.nmr.Lam, e.nmr.LamRC
 	}
 	e.encodeFrameRateLoop(chans)
-	if e.clipWhole || !errors.Is(e.err, ErrRateControlStuck) {
-		return
+	if !e.clipWhole && errors.Is(e.err, ErrRateControlStuck) {
+		for ch := range chans {
+			if attenuateSpectrum(&e.cpe.Ch[ch], e.peaks[ch]) {
+				e.clipWhole = true
+			}
+		}
+		if e.clipWhole {
+			e.err = nil
+			// The failed passes drove lambda and the NMR servo to their limits.
+			e.lambda = lambda
+			if e.cfg.Coder == CoderNMR {
+				e.nmr.Lam, e.nmr.LamRC = nmrLam, nmrLamRC
+			}
+			e.encodeFrameRateLoop(chans)
+		}
 	}
-	attenuated := false
-	for ch := range chans {
-		attenuated = attenuateSpectrum(&e.cpe.Ch[ch], e.peaks[ch]) || attenuated
+	if e.cfg.Coder == CoderTwoLoop && errors.Is(e.err, ErrRateControlStuck) {
+		e.err = nil
+		e.lambda = lambda
+		e.cfg.Coder = CoderFast
+		e.encodeFrameRateLoop(chans)
+		e.cfg.Coder = CoderTwoLoop
 	}
-	if !attenuated {
-		return
+	if errors.Is(e.err, ErrRateControlStuck) {
+		// Formatted here and not in the loop: a frame that a later run encodes must
+		// not allocate.
+		e.err = fmt.Errorf("%w at %d bps, %d Hz: "+
+			"lambda is pinned at %g and the frame stays at %d bits, at the %d-bit ceiling",
+			ErrRateControlStuck, e.cfg.Bitrate, e.cfg.SampleRate, e.lambda, e.pb.Count(), maxFrameBits*chans-3)
 	}
-	e.err = nil
-	e.clipWhole = true
-	// The failed passes drove lambda and the NMR servo to their limits.
-	e.lambda = lambda
-	if e.cfg.Coder == CoderNMR {
-		e.nmr.Lam, e.nmr.LamRC = nmrLam, nmrLamRC
-	}
-	e.encodeFrameRateLoop(chans)
 }
 
 // attenuateSpectrum scales the whole spectrum, and the copy of it that the retries
@@ -1002,9 +1020,7 @@ func (e *Encoder) encodeFrameRateLoop(chans int) {
 			// its<5 ends the loop. Guarding on the pin alone rejects ordinary 128 kbps
 			// encodes: the C differential gate caught exactly that.
 			if e.lambda == prevLambda && frameBits >= maxFrameBits*chans-3 {
-				e.fail(fmt.Errorf("%w at %d bps, %d Hz: "+
-					"lambda is pinned at %g and the frame stays at %d bits, at the %d-bit ceiling",
-					ErrRateControlStuck, e.cfg.Bitrate, e.cfg.SampleRate, e.lambda, frameBits, maxFrameBits*chans-3))
+				e.fail(ErrRateControlStuck)
 				return
 			}
 			its++

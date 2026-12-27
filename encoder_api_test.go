@@ -3,6 +3,8 @@ package aac
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"math"
@@ -10,6 +12,8 @@ import (
 	"math/rand"
 	"slices"
 	"testing"
+
+	"github.com/tphakala/go-aac/internal/quality"
 )
 
 func synthFrame(n int, phase float64) []float32 {
@@ -497,5 +501,68 @@ func TestEncodeFarAboveFullScaleEdges(t *testing.T) {
 		if d := level(loud[start-edge:start]) - level(ref[start-edge:start]); d > 10 {
 			t.Errorf("start at %d: the silence before it is %.1f dB louder than at full scale", pos, d)
 		}
+	}
+}
+
+// TestTwoLoopStuckFrame starts a sound after silence at positions where the twoloop
+// search cannot bring the frame below the buffer ceiling, whatever lambda is, which
+// used to end in "rate control cannot converge". The encoder codes that frame with
+// the fast coder. ffmpeg never returns on these inputs, so the reference is the input
+// itself: the SNR falls below the limits if the rescued frame starts from the lambda
+// at which the twoloop passes ended.
+func TestTwoLoopStuckFrame(t *testing.T) {
+	const (
+		frames  = 16
+		clickAt = 3*FrameSize + 736
+		noiseAt = 3*FrameSize + 704
+	)
+	chirps, ok := quality.ProgramByName("bird-chirps")
+	if !ok {
+		t.Fatal("no such program")
+	}
+	click, noise := make([]float64, frames*FrameSize), make([]float64, frames*FrameSize)
+	rng := rand.New(rand.NewSource(1))
+	for i := range noise {
+		if v := 0.95 * (2*rng.Float64() - 1); i >= noiseAt {
+			noise[i] = v
+		}
+		if i > clickAt {
+			click[i] = 0.3 * math.Sin(2*math.Pi*1000/48000*float64(i))
+		}
+	}
+	click[clickAt] = 0.95
+	for _, tc := range []struct {
+		name       string
+		sampleRate int
+		sig        []float64
+		onset      int
+		minSNR     float64
+		// sha256 of the access units, which also differs if the frames after the
+		// rescued one are not coded with twoloop. Only for the noise: math.Sin gives
+		// the other signals different samples on arm64.
+		sha256 string
+	}{
+		{"chirps", 44100, chirps.Gen(44100, frames*FrameSize)[0], 44100 / 4, 40, ""},
+		{"click and tone", 48000, click, clickAt, 40, ""},
+		{"noise", 48000, noise, noiseAt, 6, "f54bf7610e14aecd9949c336bd84cbeefd0cb59de8bd3d13ea6467f5f0f4e325"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in, ref := make([]float32, len(tc.sig)), make([]float64, len(tc.sig))
+			for i, v := range tc.sig {
+				in[i], ref[i] = float32(v), 32768*v
+			}
+			cfg := EncoderConfig{SampleRate: tc.sampleRate, Channels: 1, Bitrate: 128000, Coder: CoderTwoLoop}
+			aus, asc := encodeCollect(t, cfg, [][]float32{in})
+			_, pcmS16, _ := decodeAll(t, asc, aus)
+			dec := s16leToFloat(pcmS16)[EncoderDelay:]
+			from, to := tc.onset, tc.onset+2*FrameSize
+			if snr := quality.SNR(ref[from:to], dec[from:to]); !(snr >= tc.minSNR) {
+				t.Errorf("SNR after the onset is %.1f dB, want at least %.0f dB", snr, tc.minSNR)
+			}
+			sum := sha256.Sum256(bytes.Join(aus, nil))
+			if got := hex.EncodeToString(sum[:]); tc.sha256 != "" && got != tc.sha256 {
+				t.Errorf("sha256 of the access units is %s, want %s", got, tc.sha256)
+			}
+		})
 	}
 }
