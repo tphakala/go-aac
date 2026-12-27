@@ -220,11 +220,12 @@ func TestEncoderArchDeterminism(t *testing.T) {
 		"twoloop_stereo_44100_32000": "51cd2fcf0bf7a644acee5d5e75ed6e1e617f228994b789760b51dcd12352ff45",
 		"fast_stereo_44100_32000":    "34fb2c5127ce4bc77373e73025a932e2facaf325657ef03e7e56294f2e824c14",
 		// Stereo/44100 in-range sweep. The nmr values here and at the two ends of the
-		// range follow nmrISDecodable: one channel of this signal decays to a level
-		// that intensity stereo cannot carry.
+		// range follow nmrISDecodable up to 128000 and nmrMSPays above: one channel of
+		// this signal decays to a level that intensity stereo cannot carry, and into
+		// which mid/side would put noise.
 		"nmr_stereo_44100_96000":      "d0fbbfdb15b4f5c54f8937e5beeee62787ec01c6de083d8e51acd81c06da165c",
 		"nmr_stereo_44100_128000":     "9cc066a948a936267d1686f140cba101059148e46dac059d23fef0fee0faad9d",
-		"nmr_stereo_44100_192000":     "7e795aca3fa92425db8a82ec8f63b6381dc4e273033864a61dd2bb2448066285",
+		"nmr_stereo_44100_192000":     "2804e113d034091de6dcc1aee110bcdf7ae18a6f94292715a36632127e3900e9",
 		"twoloop_stereo_44100_96000":  "12ea9b39e325444dc00b3baef65d74639d141e6798fa4a33d4f717e643a6d8d4",
 		"twoloop_stereo_44100_128000": "dd1bada1f176492e4692cae711875929e036b199a3390397b238aaf873217e33",
 		"twoloop_stereo_44100_192000": "6cd66c224e237c7f5407836bb8ae5cbe95507e92c421aa78d1b2d3d0b9bf4793",
@@ -233,7 +234,7 @@ func TestEncoderArchDeterminism(t *testing.T) {
 		"fast_stereo_44100_192000":    "754c504f0a3106412de0c93c22f6be61f1686489467c1956f72ce5652587b20e",
 		// Stereo/44100 clamped boundary: 1000000 is above the buffer model
 		// ceiling, so Reset clamps it and rate control runs at the ceiling.
-		"nmr_stereo_44100_1000000":     "686d75ed35e3f9c21eda905595b5c317b2818266847e4136018fb72425225db0",
+		"nmr_stereo_44100_1000000":     "61dc61c9ebbfbefb34c733b418ce286b7ce213c11a58b24bfcdd66c29fb639a2",
 		"twoloop_stereo_44100_1000000": "5c91b4b5ebc1b5f1c38a376ab0d72f0ff28769b2335817d65448e04e49670157",
 		"fast_stereo_44100_1000000":    "40d3f13f1cbb3a51b5b320894251684348164ce60ec0301ee83c5e1a4f007b3d",
 		// Mono/44100 (SCE path), pinned at the representative 128000 bitrate.

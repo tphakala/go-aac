@@ -352,6 +352,43 @@ func TestEncodeNearSilentChannel(t *testing.T) {
 	}
 }
 
+// TestEncodeQuietChannelKeepsTreble encodes the same tones on both channels, one of
+// them 40 dB down. Above the intensity rate mid/side put noise into the treble of the
+// quiet channel that was louder than the tones there (issue #152).
+func TestEncodeQuietChannelKeepsTreble(t *testing.T) {
+	const frames, tones = 24, 60
+	rng := rand.New(rand.NewSource(1))
+	loud := make([]float64, frames*FrameSize)
+	for range tones {
+		freq, phase := 200+17300*rng.Float64(), 2*math.Pi*rng.Float64()
+		for i := range loud {
+			loud[i] += 0.018 * math.Sin(2*math.Pi*freq*float64(i)/48000+phase) // -20 dBFS in all
+		}
+	}
+	for quiet := range 2 {
+		t.Run(fmt.Sprintf("channel %d", quiet), func(t *testing.T) {
+			sig := [][]float32{make([]float32, len(loud)), make([]float32, len(loud))}
+			src := make([]float64, len(loud))
+			for i, v := range loud {
+				sig[1-quiet][i] = float32(v)
+				sig[quiet][i] = float32(0.01 * v)
+				src[i] = 32768 * 0.01 * v
+			}
+			aus, asc := encodeCollect(t, EncoderConfig{SampleRate: 48000, Channels: 2, Bitrate: 200000}, sig)
+			_, pcmS16, _ := decodeAll(t, asc, aus)
+			out := s16leToFloat(pcmS16)[2*EncoderDelay:]
+			noise := make([]float64, len(src))
+			for i := range noise {
+				noise[i] = out[2*i+quiet] - src[i]
+			}
+			d := bandDB(noise, 6500, 16000) - bandDB(src, 6500, 16000)
+			if d > -15 {
+				t.Errorf("the noise in the quiet channel is at %.1f dB of its tones, want -15 dB or less", d)
+			}
+		})
+	}
+}
+
 // bandDB returns the level of x, sampled at 48 kHz, between two frequencies. It
 // leaves out the first frames, where the start of the noise is coded in short
 // windows and without intensity stereo.

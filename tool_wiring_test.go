@@ -320,7 +320,7 @@ func TestNMRStereoGuardWiring(t *testing.T) {
 	// is true, nmrDecideStereo runs, and it codes bands mid/side. Under `&&`
 	// the guard also needs intensityStereo, which DisableIS just cleared, so
 	// the call is skipped and no band is coded mid/side. Measured NMR stereo
-	// 44100 castanets, DisableIS only: MSBands 2069 at 32 kb/s and 2138 at
+	// 44100 castanets, DisableIS only: MSBands 2068 at 32 kb/s and 2120 at
 	// 128 kb/s in the correct build, 0 under the mutant. Asserting > 0 kills it
 	// without pinning the magnitude.
 	isOnly := EncoderConfig{SampleRate: toolWiringRate, Channels: 2,

@@ -11,9 +11,10 @@ import (
 )
 
 // TestNMRDecideStereoDecoderLimits pins which bands stay L/R because a decoder
-// could not rebuild them from intensity stereo. Every band here passes the image
-// test. Levels are rms in the integer units a fixed-point decoder holds the
-// carrier in, 1/8 of an encoder coefficient.
+// could not rebuild them from intensity stereo, or because mid/side does not pay
+// above the intensity rate. Every band here passes the image test. Levels are rms in
+// the integer units a fixed-point decoder holds the carrier in, 1/8 of an encoder
+// coefficient.
 func TestNMRDecideStereoDecoderLimits(t *testing.T) {
 	const (
 		over90  = 1 << 16 // 96.3 dB, position 64 from equal levels
@@ -31,7 +32,8 @@ func TestNMRDecideStereoDecoderLimits(t *testing.T) {
 		{"first band out of reach", 96000, nil, [][2]float32{{4, 4 * over90}, {4, 4 * under90}, {4, 4 * over90}}, "-II"},
 		{"step down", 96000, nil, [][2]float32{{1e5, 50}, {50, 1e5}, {100, 200}}, "I-I"},
 		{"step up", 96000, nil, [][2]float32{{50, 1e5}, {1e5, 50}, {100, 200}}, "I-I"},
-		{"above the intensity rate", 200000, nil, [][2]float32{{100, 200}, {4, 4 * over90}, {4 * over90, 4}}, "M--"},
+		// M/S pays up to a level ratio of 1+sqrt(2), 2.4142, when the channels are alike.
+		{"above the intensity rate", 200000, nil, [][2]float32{{100, 241}, {100, 242}, {241, 100}, {242, 100}, {100, -241}}, "M-M-M"},
 		{"both channels quiet", 96000, nil, [][2]float32{{0.1, 60}, {60, 0.1}}, "II"},
 		// The quiet pair is at -77 and takes -60. The loud one, at -125, is within
 		// reach of -77 but not of -60.
@@ -74,6 +76,13 @@ func TestNMRDecideStereoDecoderLimits(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestNMRMSPaysUnlikeChannels pins that equal levels alone do not make M/S pay.
+func TestNMRMSPaysUnlikeChannels(t *testing.T) {
+	if nmrMSPays(100, 100, 0) {
+		t.Error("M/S pays for two channels with nothing in common")
 	}
 }
 
