@@ -29,10 +29,6 @@ const HpFilterIsSIMD = true
 //     because the scalar's 0 + (-0) is +0 and a product-seeded chain would
 //     keep -0.
 //
-// The final (sum1+sum2)*32768 is a plain loop: f32.Add and f32.Scale move
-// their slices to the heap on amd64 (tphakala/simd#326), which would allocate
-// per frame, and the loop is one pass over data already in cache.
-//
 // firbuf must hold blockSizeLong + psyLameFirLen + 13 samples (lookaheadLen is
 // enforced by the caller); a short slice panics at the slicing below.
 func psyHpFilter(firbuf []float32, hpfsmpl *[blockSizeLong]float32) {
