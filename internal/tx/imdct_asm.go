@@ -8,7 +8,8 @@ package tx
 // the leaves fft8 and fft16, with fft4 inside them. They are AVX2 in imdct_amd64.s and
 // NEON in imdct_arm64.s, take the tables as FFmpeg lays them out, form the same wrapping
 // 64-bit sums as cmul and round once, so each writes the bits of the scalar code it
-// replaces. TestIMDCTKernelsMatchScalar and FuzzIMDCTEquiv gate them.
+// replaces. TestIMDCTKernelsMatchScalar, TestIMDCTStagesMatchScalar and FuzzIMDCTEquiv
+// gate them.
 
 // srCombineAsm is srCombine: z has 8n points and cos, the table of that
 // length, 2n+1 entries. n is a multiple of 2.
