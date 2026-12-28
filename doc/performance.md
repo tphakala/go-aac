@@ -59,8 +59,8 @@ canonical reference.
 
 Steady-state encoding is allocation-free (0 allocs/frame) for every coder, mono
 and stereo. Decoding is far cheaper: `pcm.Decoder` turns a 128 kbps 48 kHz
-stream into 16-bit PCM at about 1350x real time for mono and 780x for stereo on
-the Pi 5, and 2110x and 1290x on the i5-7260U (one core, best of 32 passes over
+stream into 16-bit PCM at about 1450x real time for mono and 850x for stereo on
+the Pi 5, and 2330x and 1450x on the i5-7260U (one core, best of 32 passes over
 120 s of mono and 60 s of stereo audio). With `-tags noasm` that is 710x and 390x
 on the Pi 5, and 1070x and 590x on the i5. It is likewise allocation-free per
 frame in steady state.
