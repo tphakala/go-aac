@@ -8,14 +8,18 @@
 // and the rounding narrow, so they are WORD-encoded. SMULL, SMLAL and SMLSL form the
 // 64-bit sum of cmul and RSHRN adds 2^30, shifts right by 31 and keeps 32 bits.
 
-// TWIDDLE is transform: V6, V7 = the C's t1, t2 and V16, V17 = t5, t6.
-#define TWIDDLE() \
+// ROTATE: V6 = V2*V0 + V3*V1 as in cmul, with one rounding. V30 is clobbered.
+#define ROTATE() \
 	WORD $0x0EA0C046 \ // SMULL V6.2D, V2.2S, V0.2S
 	WORD $0x0EA18066 \ // SMLAL V6.2D, V3.2S, V1.2S
 	WORD $0x4EA0C05E \ // SMULL2 V30.2D, V2.4S, V0.4S
 	WORD $0x4EA1807E \ // SMLAL2 V30.2D, V3.4S, V1.4S
 	WORD $0x0F218CC6 \ // RSHRN V6.2S, V6.2D, #31
-	WORD $0x4F218FC6 \ // RSHRN2 V6.4S, V30.2D, #31
+	WORD $0x4F218FC6 // RSHRN2 V6.4S, V30.2D, #31
+
+// TWIDDLE is transform: V6, V7 = the C's t1, t2 and V16, V17 = t5, t6.
+#define TWIDDLE() \
+	ROTATE() \
 	WORD $0x0EA0C067 \ // SMULL V7.2D, V3.2S, V0.2S
 	WORD $0x0EA1A047 \ // SMLSL V7.2D, V2.2S, V1.2S
 	WORD $0x4EA0C07E \ // SMULL2 V30.2D, V3.4S, V0.4S
@@ -101,26 +105,21 @@ combine:
 	VADD V16.S4, V6.S4, Z0.S4 \
 	VSUB V16.S4, V6.S4, Z1.S4
 
-// FFT8 is fft8 on the points in V18 to V21, with c = cos(pi/4) in R2. V28 = c in every lane and V29 =
-// (c, -c, -c, c) twiddle points 5 and 7 in V17. V6, V7, V16, V17 and V28 to V30 are clobbered.
+// FFT8 is fft8 on the points in V18 to V21, with c = cos(pi/4) in R2. V0 = c in every lane and V1 =
+// (c, -c, -c, c) twiddle points 5 and 7 in V2. V0 to V3, V6, V7, V16, V17 and V30 are clobbered.
 #define FFT8() \
-	VDUP R2, V28.S4 \
-	VMOVQ $0xffffffff00000001, $0x00000001ffffffff, V29 \
-	WORD $0x4EBC9FBD \ // MUL V29.4S, V29.4S, V28.4S
+	VDUP R2, V0.S4 \
+	VMOVQ $0xffffffff00000001, $0x00000001ffffffff, V1 \
+	WORD $0x4EA09C21 \ // MUL V1.4S, V1.4S, V0.4S
 	FFT4(V18, V19) \
 	VZIP1 V21.D2, V20.D2, V6.D2 \
 	VZIP2 V21.D2, V20.D2, V7.D2 \
 	VADD V7.S4, V6.S4, V16.S4 \
-	VSUB V7.S4, V6.S4, V17.S4 \
-	VREV64 V17.S4, V6.S4 \
-	WORD $0x0EBCC227 \ // SMULL V7.2D, V17.2S, V28.2S
-	WORD $0x0EBD80C7 \ // SMLAL V7.2D, V6.2S, V29.2S
-	WORD $0x4EBCC23E \ // SMULL2 V30.2D, V17.4S, V28.4S
-	WORD $0x4EBD80DE \ // SMLAL2 V30.2D, V6.4S, V29.4S
-	WORD $0x0F218CE7 \ // RSHRN V7.2S, V7.2D, #31
-	WORD $0x4F218FC7 \ // RSHRN2 V7.4S, V30.2D, #31
-	VZIP1 V7.D2, V16.D2, V6.D2 \
-	VZIP2 V7.D2, V16.D2, V7.D2 \
+	VSUB V7.S4, V6.S4, V2.S4 \
+	VREV64 V2.S4, V3.S4 \
+	ROTATE() \
+	VZIP2 V6.D2, V16.D2, V7.D2 \
+	VZIP1 V6.D2, V16.D2, V6.D2 \
 	VADD V7.S4, V6.S4, V16.S4 \
 	VSUB V7.S4, V6.S4, V17.S4 \
 	VSUB V6.S4, V7.S4, V6.S4 \
