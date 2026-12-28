@@ -7,7 +7,9 @@ import (
 	"testing"
 
 	"github.com/tphakala/go-aac/internal/coder"
+	"github.com/tphakala/go-aac/internal/dec"
 	"github.com/tphakala/go-aac/internal/dsp"
+	"github.com/tphakala/go-aac/internal/fdsp"
 	"github.com/tphakala/go-aac/internal/mdct"
 	"github.com/tphakala/go-aac/internal/psy"
 	"github.com/tphakala/go-aac/internal/simdbuild"
@@ -39,9 +41,11 @@ func TestSIMDEnabledMatchesKernels(t *testing.T) {
 		"internal/coder/bandcost_simd.go":      coder.BandCostIsSIMD,
 		"internal/coder/nmr_curve_simd.go":     coder.NMRCurveIsSIMD,
 		"internal/coder/nmr_trellis_simd.go":   coder.NMRTrellisIsSIMD,
+		"internal/dec/packs16_simd.go":         dec.PackS16IsSIMD,
 		"internal/dsp/abspow34_simd.go":        dsp.AbsPow34IsSIMD,
 		"internal/dsp/maxabs_simd.go":          dsp.MaxAbsIsSIMD,
 		"internal/dsp/quantizebands_simd.go":   dsp.QuantizeBandsIsSIMD,
+		"internal/fdsp/fmulwindow_simd.go":     fdsp.VectorFmulWindowIsSIMD,
 		"internal/mdct/fftstage_simd.go":       mdct.FFTStageIsSIMD,
 		"internal/psy/hpfilter_simd.go":        psy.HpFilterIsSIMD,
 		"internal/simdbuild/simdbuild_simd.go": simdbuild.Enabled,

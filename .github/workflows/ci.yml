@@ -280,6 +280,9 @@ jobs:
       # The SIMD inverse MDCT of the decoder (default build) against the scalar loops it must match.
       - name: Fuzz SIMD inverse MDCT differential
         run: scripts/fuzz-smoke.sh FuzzIMDCTEquiv ./internal/tx/ 20
+      # The SIMD window overlap-add of the decoder (default build) against the scalar loop it must match.
+      - name: Fuzz SIMD window overlap-add differential
+        run: scripts/fuzz-smoke.sh FuzzVectorFmulWindowEquiv ./internal/fdsp/ 20
 
   # The differential/PSNR gates are the only check that can tell a correct
   # encoder from a plausible-but-wrong one; PSNR alone cannot see a misported

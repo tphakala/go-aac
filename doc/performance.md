@@ -59,10 +59,10 @@ canonical reference.
 
 Steady-state encoding is allocation-free (0 allocs/frame) for every coder, mono
 and stereo. Decoding is far cheaper: `pcm.Decoder` turns a 128 kbps 48 kHz
-stream into 16-bit PCM at about 1050x real time for mono and 610x for stereo on
-the Pi 5, and 1720x and 1020x on the i5-7260U (one core, best of 30 passes over
-120 s of mono and 60 s of stereo audio). With `-tags noasm` that is 700x and 390x
-on the Pi 5, and 1040x and 580x on the i5. It is likewise allocation-free per
+stream into 16-bit PCM at about 1350x real time for mono and 780x for stereo on
+the Pi 5, and 2110x and 1290x on the i5-7260U (one core, best of 32 passes over
+120 s of mono and 60 s of stereo audio). With `-tags noasm` that is 710x and 390x
+on the Pi 5, and 1070x and 590x on the i5. It is likewise allocation-free per
 frame in steady state.
 
 ## Profiling
@@ -87,15 +87,16 @@ By default the hottest kernels are SIMD implementations. Most are
 built on [github.com/tphakala/simd](https://github.com/tphakala/simd): the
 AbsPow34 magnitude transform (`|x|^(3/4)`), the QuantizeBands quantizer, the peak scan
 that detects near-clipping windows, the LAME high-pass filter of the
-psychoacoustic model, and the butterfly stage of the forward MDCT. The `simd`
+psychoacoustic model, and the butterfly stage of the forward MDCT, and in the decoder
+the window overlap-add and the packing to 16-bit PCM. The `simd`
 library picks the widest path the CPU supports at runtime and falls back to pure
-Go on any CPU without it. All use NEON on arm64. On x86_64 they use AVX
-(AbsPow34 and the peak scan with an SSE path below that, the MDCT stage with an
-SSE2 one). Three more kernels are Go assembly in this module: the forward step of
-the NMR Viterbi trellis, node cost included, the NMR band cost curves, which cost
-all scalefactor candidates of a band at once, one per vector lane, and the
-cost-only band cost behind the other rate-distortion estimates. The decoder has
-one kernel, also in this module: the inverse MDCT. These four use AVX2 on x86_64
+Go on any CPU without it. All use NEON on arm64. On x86_64 the two of the decoder use
+AVX2 and the others AVX (AbsPow34 and the peak scan with an SSE path below that, the
+MDCT stage with an SSE2 one). Four more kernels are Go assembly in this module: the
+forward step of the NMR Viterbi trellis, node cost included, the NMR band cost curves,
+which cost all scalefactor candidates of a band at once, one per vector lane, the
+cost-only band cost behind the other rate-distortion estimates, and the inverse MDCT of
+the decoder. These four use AVX2 on x86_64
 and NEON on arm64, with the scalar loop on any other CPU and under
 `SIMD_DISABLE`. Every backend is bit-identical, so the default build produces
 byte-identical output to the scalar path and passes the same differential oracle

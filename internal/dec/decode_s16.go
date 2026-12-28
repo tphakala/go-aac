@@ -123,10 +123,7 @@ func s16(v int32) uint16 {
 // appendMonoS16 appends one channel of time samples as little-endian S16.
 func appendMonoS16(dst []byte, ch []int32) []byte {
 	dst, idx := growS16(dst, len(ch))
-	b := dst[idx:]
-	for i, v := range ch {
-		binary.LittleEndian.PutUint16(b[2*i:2*i+2], s16(v))
-	}
+	packMonoS16(dst[idx:], ch)
 	return dst
 }
 
@@ -136,10 +133,26 @@ func appendMonoS16(dst []byte, ch []int32) []byte {
 func appendInterleavedS16(dst []byte, l, r []int32) []byte {
 	n := min(len(l), len(r))
 	dst, idx := growS16(dst, 2*n)
-	b := dst[idx:]
-	r = r[:n]
-	for i, v := range l[:n] {
+	packStereoS16(dst[idx:], l[:n], r[:n])
+	return dst
+}
+
+// packMonoS16Scalar writes s16 of each sample of ch to b, which holds 2*len(ch)
+// bytes. It and packStereoS16Scalar are the canonical scalar kernels; packMonoS16
+// and packStereoS16 are the per-build dispatch (packs16_noasm.go and
+// packs16_simd.go). TestS16 gates the default build against them, and
+// FuzzDecodeFrame compares its output for whole frames with clipOutput.
+func packMonoS16Scalar(b []byte, ch []int32) {
+	for i, v := range ch {
+		binary.LittleEndian.PutUint16(b[2*i:2*i+2], s16(v))
+	}
+}
+
+// packStereoS16Scalar writes s16 of each sample of l and r to b, interleaved. l and
+// r have the same length and b holds four bytes for each pair.
+func packStereoS16Scalar(b []byte, l, r []int32) {
+	r = r[:len(l)]
+	for i, v := range l {
 		binary.LittleEndian.PutUint32(b[4*i:4*i+4], uint32(s16(v))|uint32(s16(r[i]))<<16)
 	}
-	return dst
 }

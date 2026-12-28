@@ -5,17 +5,24 @@
 // needs vector_fmul_window; D2 adds the rest.
 package fdsp
 
-// VectorFmulWindow mirrors vector_fmul_window_c (libavutil/fixed_dsp.c:95-113
+// vectorFmulWindowScalar mirrors vector_fmul_window_c (libavutil/fixed_dsp.c:95-113
 // @ d09d5afc3a). It overlap-adds two half-frames under a 2*n window:
 //
 //	dst[i]   = (src0[i]*win[2n-1-i] - src1[n-1-i]*win[i]   + 0x40000000) >> 31
 //	dst[2n-1-i] = (src0[i]*win[i]  + src1[n-1-i]*win[2n-1-i] + 0x40000000) >> 31
 //
+// dst and win have a length of at least 2n and src0 and src1 of at least n. With a
+// shorter slice the builds can differ: one panics where the other uses its capacity.
+//
+// This is the canonical scalar kernel. VectorFmulWindow is a per-build dispatch
+// (fmulwindow_noasm.go and fmulwindow_simd.go), and fmulwindow_equiv_test.go gates
+// the default build bitwise against this loop.
+//
 // In every decoder call dst is a different buffer from src0 and src1 (Output,
 // Saved or temp vs the MDCT scratch), so there is no dst/src aliasing here.
 // The reslicing below is only to hoist the loop's bounds checks (the
 // encoder-phase BCE discipline).
-func VectorFmulWindow(dst, src0, src1, win []int32, n int) {
+func vectorFmulWindowScalar(dst, src0, src1, win []int32, n int) {
 	// Re-slice to the touched extents so the compiler can lift the bounds
 	// checks out of the loop (encoder-phase BCE discipline).
 	dst = dst[:2*n]
