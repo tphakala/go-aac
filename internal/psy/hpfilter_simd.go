@@ -29,8 +29,6 @@ const HpFilterIsSIMD = true
 //     because the scalar's 0 + (-0) is +0 and a product-seeded chain would
 //     keep -0.
 //
-// The final (sum1+sum2)*32768 is a plain scalar loop.
-//
 // firbuf must hold blockSizeLong + psyLameFirLen + 13 samples (lookaheadLen is
 // enforced by the caller); a short slice panics at the slicing below.
 func psyHpFilter(firbuf []float32, hpfsmpl *[blockSizeLong]float32) {
