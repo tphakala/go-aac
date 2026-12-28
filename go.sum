@@ -6,5 +6,7 @@ github.com/tphakala/simd v1.23.0 h1:uOdNyxDGKG/s7XQUblSbBUIkeOkWAWTj+BOvNMBoQNg=
 github.com/tphakala/simd v1.23.0/go.mod h1:rqvJBAujzIRVoFc3p7TVE8EBC5HKs4kyCkIBeRxc/90=
 go.yaml.in/yaml/v3 v3.0.6 h1:zcDfvjXEqTQmpjniUBLc91xYJMB2c4QOFxEF/LCEckM=
 go.yaml.in/yaml/v3 v3.0.6/go.mod h1:HVTZu1O7/Vkt2N+BFy8Zza+lnLsABggaTM2ZpNIGuKg=
+golang.org/x/arch v0.34.0 h1:xrsiAyvqRB0j/NlH5WE9dpMqT8QknaLWhIXLWYCSHa8=
+golang.org/x/arch v0.34.0/go.mod h1:yelN722/RE0EdL5KBgAqvVqP++p/dn8sL4UaLD8n8As=
 golang.org/x/sys v0.51.0 h1:GiQbI5SIsPK6ijvHbEJTccHfVpu1NeUOzk2I0ojkU/s=
 golang.org/x/sys v0.51.0/go.mod h1:hNLxWAXmnKAxqDtdwIYC4bM9oQPEecfsnNMuSxOs3og=

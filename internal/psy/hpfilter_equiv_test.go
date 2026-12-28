@@ -16,9 +16,10 @@ import (
 // This file gates the dispatched psyHpFilter bitwise against psyHpFilterScalar.
 // It carries no build tag: under -tags noasm psyHpFilter is the scalar itself
 // and the comparison is trivially true, so the default and SIMD_DISABLE lanes
-// are the ones that test the SIMD composition. All inputs are finite and no sum
-// overflows: the encoder rejects non-finite PCM, and NaN payload bits are not
-// part of the contract.
+// are the ones that test the SIMD composition. subblockPeaks, which scans the
+// output of the filter, is gated with it. All inputs are finite, since the encoder
+// rejects other PCM, but the output can hold Inf and NaN; the payload of a NaN is
+// not part of the contract.
 
 // hpFirbufLen is the firbuf length psyHpFilter requires.
 const hpFirbufLen = blockSizeLong + psyLameFirLen + 13
@@ -98,8 +99,14 @@ func hpCorpus() map[string][]float32 {
 	return c
 }
 
+// sameFloat reports whether a and b have the same bits or are both NaN.
+func sameFloat(a, b float32) bool {
+	return math.Float32bits(a) == math.Float32bits(b) || a != a && b != b
+}
+
 // checkHpFilter asserts the dispatched psyHpFilter leaves firbuf unchanged and
-// matches psyHpFilterScalar bit for bit on every output sample.
+// matches psyHpFilterScalar on every output sample, and that subblockPeaks matches
+// subblockPeaksScalar on that output.
 func checkHpFilter(t *testing.T, firbuf []float32) {
 	t.Helper()
 	before := slices.Clone(firbuf)
@@ -111,12 +118,17 @@ func checkHpFilter(t *testing.T, firbuf []float32) {
 		}
 	}
 	psyHpFilterScalar(firbuf, &want)
-	if hpEqualBits(&got, &want) {
-		return
-	}
-	for i := range blockSizeLong {
-		if math.Float32bits(got[i]) != math.Float32bits(want[i]) {
+	for i := range want {
+		if !sameFloat(got[i], want[i]) {
 			t.Fatalf("sample %d: got %v (%#x), want %v (%#x)", i, got[i], math.Float32bits(got[i]), want[i], math.Float32bits(want[i]))
+		}
+	}
+	var gotPeaks, wantPeaks [numBlocksShort * psyLameNumSubblocks]float32
+	subblockPeaks(firbuf, &got, &gotPeaks)
+	subblockPeaksScalar(&want, &wantPeaks)
+	for i := range wantPeaks {
+		if !sameFloat(gotPeaks[i], wantPeaks[i]) {
+			t.Fatalf("sub-block %d: peak %v, want %v", i, gotPeaks[i], wantPeaks[i])
 		}
 	}
 }
@@ -135,6 +147,42 @@ func TestHpFilterMatchesScalar(t *testing.T) {
 		if bits := math.Float32bits(want[k]); bits != 0 {
 			t.Fatalf("signed-zero case k=%d: scalar output bits %#x, want 0", k, bits)
 		}
+	}
+}
+
+// hpBurst returns the PCM buffer with 24 samples from index at set to v. Samples of
+// one sign add up in every tap pair; alternating ones would cancel.
+func hpBurst(at int, v float32) []float32 {
+	buf := hpPCMBuffer()
+	for i := range 24 {
+		buf[at+i] = v
+	}
+	return buf
+}
+
+// TestHpFilterOverflow drives the filter past the float32 range. Below 2^127 its
+// output has Inf but no NaN, and subblockPeaks may use the SIMD scan; from 2^127 on
+// a tap pair overflows and the output has NaN, which that scan does not carry on
+// every backend. The bursts move over 64 positions, so that the NaNs reach every
+// vector lane, and one lies behind the first 1024 samples of the filter's input.
+func TestHpFilterOverflow(t *testing.T) {
+	const limit = 0x1p127
+	check := func(at int, v float32) {
+		buf := hpBurst(at, v)
+		var out [blockSizeLong]float32
+		psyHpFilterScalar(buf, &out)
+		hasInf := slices.ContainsFunc(out[:], func(x float32) bool { return math.IsInf(float64(x), 0) })
+		hasNaN := slices.ContainsFunc(out[:], func(x float32) bool { return x != x })
+		if !hasInf || hasNaN != (v == limit) {
+			t.Fatalf("burst of %v at %d: Inf %v, NaN %v in the scalar output", v, at, hasInf, hasNaN)
+		}
+		checkHpFilter(t, buf)
+	}
+	for _, v := range []float32{math.Nextafter32(limit, 0), limit} {
+		for i := range 64 {
+			check(200+i, v)
+		}
+		check(blockSizeLong, v)
 	}
 }
 
@@ -209,7 +257,7 @@ func TestHpFilterCorpusSeparatesMutants(t *testing.T) {
 				var got, want [blockSizeLong]float32
 				mutant(buf, &got)
 				psyHpFilterScalar(buf, &want)
-				if !hpEqualBits(&got, &want) {
+				if !slices.EqualFunc(got[:], want[:], sameFloat) {
 					return
 				}
 			}
@@ -225,19 +273,6 @@ func TestHpFilterCorpusSeparatesMutants(t *testing.T) {
 	}
 }
 
-func hpEqualBits(a, b *[blockSizeLong]float32) bool {
-	for i := range a {
-		if math.Float32bits(a[i]) != math.Float32bits(b[i]) {
-			return false
-		}
-	}
-	return true
-}
-
-// hpFuzzMax is the largest sample magnitude FuzzHpFilterEquiv keeps, the 1e30
-// of hpPins whose filtered and scaled sums stay finite.
-const hpFuzzMax = 1e30
-
 // hpFuzzSeed encodes firbuf samples as the little-endian float32 bytes
 // FuzzHpFilterEquiv reads.
 func hpFuzzSeed(samples []float32) []byte {
@@ -249,11 +284,10 @@ func hpFuzzSeed(samples []float32) []byte {
 }
 
 // FuzzHpFilterEquiv reads the fuzz input as little-endian float32 firbuf
-// samples (missing samples are zero, and a non-finite sample or one above
-// hpFuzzMax in magnitude reads as zero) and asserts the dispatched psyHpFilter
-// stays bit-identical to psyHpFilterScalar on it. The seeds are an all-zero
-// buffer, an impulse, alternating signs, subnormal magnitudes, the signed-zero
-// buffers and seeded wide-range buffers.
+// samples (missing samples are zero, and a non-finite sample reads as zero) and
+// asserts on it what checkHpFilter does. The seeds are an all-zero buffer, an
+// impulse, alternating signs, subnormal magnitudes, a burst that gives NaN, the
+// signed-zero buffers and seeded wide-range buffers.
 func FuzzHpFilterEquiv(f *testing.F) {
 	zero := make([]float32, hpFirbufLen)
 	impulse := make([]float32, hpFirbufLen)
@@ -264,7 +298,7 @@ func FuzzHpFilterEquiv(f *testing.F) {
 		alternating[i] = float32(1 - 2*(i&1))
 		small[i] = float32(i%7-3) * math.SmallestNonzeroFloat32
 	}
-	for _, s := range [][]float32{zero, impulse, alternating, small} {
+	for _, s := range [][]float32{zero, impulse, alternating, small, hpBurst(200, 0x1p127)} {
 		f.Add(hpFuzzSeed(s))
 	}
 	for _, k := range hpSignedZeroIndices {
@@ -277,7 +311,7 @@ func FuzzHpFilterEquiv(f *testing.F) {
 		firbuf := make([]float32, hpFirbufLen)
 		for i := range min(hpFirbufLen, len(data)/4) {
 			v := math.Float32frombits(binary.LittleEndian.Uint32(data[4*i:]))
-			if math.Abs(float64(v)) <= hpFuzzMax {
+			if v-v == 0 { // finite
 				firbuf[i] = v
 			}
 		}

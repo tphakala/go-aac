@@ -3,6 +3,7 @@
 package dec
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"math/rand/v2"
@@ -123,26 +124,39 @@ func TestDequantBand(t *testing.T) {
 	}
 }
 
-// TestS16 compares s16 with clip_output and the shift to 16 bits. The result steps
-// at every v that is 256 above a multiple of 512, so the values on both sides of
-// each multiple of 256 up to past full scale decide every step. The rest sweeps the
-// int32 range and its ends, where v + 256 would wrap.
+// TestS16 compares s16 with clip_output and the shift to 16 bits, and the
+// dispatched mono and stereo output with s16. The result steps at every v that is
+// 256 above a multiple of 512, so the values on both sides of each multiple of 256
+// up to past full scale decide every step. The rest sweeps the int32 range and its
+// ends, where v + 256 would wrap.
 func TestS16(t *testing.T) {
-	check := func(v int32) {
+	in := make([]int32, 0, 400_000)
+	for v := int32(-1<<24 - 1024); v <= 1<<24+1024; v += 256 {
+		in = append(in, v-1, v)
+	}
+	for v := int64(-1 << 31); v < 1<<31; v += 65521 {
+		in = append(in, int32(v))
+	}
+	for d := range int32(1024) {
+		in = append(in, -1<<31+d, 1<<31-1-d)
+	}
+	for _, v := range in {
 		if got, want := int16(s16(v)), int16(clipOutput(v)>>16); got != want {
 			t.Fatalf("s16(%d) = %d, want %d", v, got, want)
 		}
 	}
-	for v := int32(-1<<24 - 1024); v <= 1<<24+1024; v += 256 {
-		check(v - 1)
-		check(v)
+
+	want := make([]byte, 2*len(in))
+	packMonoS16Scalar(want, in)
+	if !bytes.Equal(appendMonoS16(nil, in), want) {
+		t.Error("appendMonoS16 differs from packMonoS16Scalar")
 	}
-	for v := int64(-1 << 31); v < 1<<31; v += 65521 {
-		check(int32(v))
-	}
-	for d := range int32(1024) {
-		check(-1<<31 + d)
-		check(1<<31 - 1 - d)
+	right := slices.Clone(in)
+	slices.Reverse(right)
+	want = make([]byte, 4*len(in))
+	packStereoS16Scalar(want, in, right)
+	if !bytes.Equal(appendInterleavedS16(nil, in, right), want) {
+		t.Error("appendInterleavedS16 differs from packStereoS16Scalar")
 	}
 }
 
