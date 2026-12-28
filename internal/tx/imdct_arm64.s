@@ -4,8 +4,8 @@
 
 #include "textflag.h"
 
-// The Go 1.26 assembler has no mnemonic for the widening multiplies and the
-// rounding narrow, so they are WORD-encoded. SMULL, SMLAL and SMLSL form the
+// The Go 1.26 assembler has no mnemonic for the vector MUL, the widening multiplies
+// and the rounding narrow, so they are WORD-encoded. SMULL, SMLAL and SMLSL form the
 // 64-bit sum of cmul and RSHRN adds 2^30, shifts right by 31 and keeps 32 bits.
 
 // TWIDDLE is transform: V6, V7 = the C's t1, t2 and V16, V17 = t5, t6.
@@ -35,26 +35,25 @@
 	WORD $0x0F218E31 \ // RSHRN V17.2S, V17.2D, #31
 	WORD $0x4F218FD1 // RSHRN2 V17.4S, V30.2D, #31
 
-// BUTTER is butterflies on the four quarters at R0, R3, R4, R5.
+// BUTTER is butterflies: V18 to V21, the points of the first and second quarter, and the output of TWIDDLE
+// give the four quarters in V18, V19 and V20, V21 and V24, V25 and V26, V27.
 #define BUTTER() \
-	VLD2 (R0), [V18.S4, V19.S4] \
-	VLD2 (R3), [V20.S4, V21.S4] \
 	VADD V6.S4, V16.S4, V22.S4 \
 	VADD V7.S4, V17.S4, V23.S4 \
 	VSUB V6.S4, V16.S4, V24.S4 \
 	VSUB V17.S4, V7.S4, V25.S4 \
-	VADD V22.S4, V18.S4, V26.S4 \
-	VADD V23.S4, V19.S4, V27.S4 \
-	VSUB V22.S4, V18.S4, V28.S4 \
-	VSUB V23.S4, V19.S4, V29.S4 \
-	VST2.P [V26.S4, V27.S4], 32(R0) \
-	VST2.P [V28.S4, V29.S4], 32(R4) \
-	VADD V25.S4, V20.S4, V26.S4 \
-	VADD V24.S4, V21.S4, V27.S4 \
-	VSUB V25.S4, V20.S4, V28.S4 \
-	VSUB V24.S4, V21.S4, V29.S4 \
-	VST2.P [V26.S4, V27.S4], 32(R3) \
-	VST2.P [V28.S4, V29.S4], 32(R5)
+	VZIP1 V23.S4, V22.S4, V2.S4 \
+	VZIP2 V23.S4, V22.S4, V3.S4 \
+	VZIP1 V24.S4, V25.S4, V4.S4 \
+	VZIP2 V24.S4, V25.S4, V5.S4 \
+	VSUB V2.S4, V18.S4, V24.S4 \
+	VSUB V3.S4, V19.S4, V25.S4 \
+	VSUB V4.S4, V20.S4, V26.S4 \
+	VSUB V5.S4, V21.S4, V27.S4 \
+	VADD V2.S4, V18.S4, V18.S4 \
+	VADD V3.S4, V19.S4, V19.S4 \
+	VADD V4.S4, V20.S4, V20.S4 \
+	VADD V5.S4, V21.S4, V21.S4
 
 // func srCombineAsm(z *complex32, cos *int32, n int)
 // R0, R3, R4, R5 walk the four quarters of z, R1 cos upwards and R6 cos downwards. V0 wre, V1 wim,
@@ -78,32 +77,99 @@ combine:
 	VLD2 (R4), [V2.S4, V3.S4]
 	VLD2 (R5), [V4.S4, V5.S4]
 	TWIDDLE()
+	VLD1 (R0), [V18.S4, V19.S4]
+	VLD1 (R3), [V20.S4, V21.S4]
 	BUTTER()
+	VST1.P [V18.S4, V19.S4], 32(R0)
+	VST1.P [V20.S4, V21.S4], 32(R3)
+	VST1.P [V24.S4, V25.S4], 32(R4)
+	VST1.P [V26.S4, V27.S4], 32(R5)
 	SUBS $1, R2
 	BNE combine
 	RET
 
-// func fft16CombineAsm(z *complex32, cos *int32)
-// One pass of srCombineAsm whose first lane is not twiddled.
-TEXT ·fft16CombineAsm(SB), NOSPLIT, $0-16
+// FFT4 is fft4 on the four points in Z0, Z1. V6, V7 and V16 are clobbered.
+#define FFT4(Z0, Z1) \
+	VEXT $4, Z1.B16, Z1.B16, V6.B16 \
+	VZIP1 V6.D2, Z0.D2, V7.D2 \
+	VZIP2 V6.D2, Z0.D2, V16.D2 \
+	VADD V16.S4, V7.S4, V6.S4 \
+	VSUB V16.S4, V7.S4, V7.S4 \
+	VREV64 V6.S4, V16.S4 \
+	VZIP1 V7.D2, V6.D2, V6.D2 \
+	VZIP2 V7.D2, V16.D2, V16.D2 \
+	VADD V16.S4, V6.S4, Z0.S4 \
+	VSUB V16.S4, V6.S4, Z1.S4
+
+// FFT8 is fft8 on the points in V18 to V21, with c = cos(pi/4) in R2. V28 = c in every lane and V29 =
+// (c, -c, -c, c) twiddle points 5 and 7 in V17. V6, V7, V16, V17 and V28 to V30 are clobbered.
+#define FFT8() \
+	VDUP R2, V28.S4 \
+	VMOVQ $0xffffffff00000001, $0x00000001ffffffff, V29 \
+	WORD $0x4EBC9FBD \ // MUL V29.4S, V29.4S, V28.4S
+	FFT4(V18, V19) \
+	VZIP1 V21.D2, V20.D2, V6.D2 \
+	VZIP2 V21.D2, V20.D2, V7.D2 \
+	VADD V7.S4, V6.S4, V16.S4 \
+	VSUB V7.S4, V6.S4, V17.S4 \
+	VREV64 V17.S4, V6.S4 \
+	WORD $0x0EBCC227 \ // SMULL V7.2D, V17.2S, V28.2S
+	WORD $0x0EBD80C7 \ // SMLAL V7.2D, V6.2S, V29.2S
+	WORD $0x4EBCC23E \ // SMULL2 V30.2D, V17.4S, V28.4S
+	WORD $0x4EBD80DE \ // SMLAL2 V30.2D, V6.4S, V29.4S
+	WORD $0x0F218CE7 \ // RSHRN V7.2S, V7.2D, #31
+	WORD $0x4F218FC7 \ // RSHRN2 V7.4S, V30.2D, #31
+	VZIP1 V7.D2, V16.D2, V6.D2 \
+	VZIP2 V7.D2, V16.D2, V7.D2 \
+	VADD V7.S4, V6.S4, V16.S4 \
+	VSUB V7.S4, V6.S4, V17.S4 \
+	VSUB V6.S4, V7.S4, V6.S4 \
+	VREV64 V17.S4, V17.S4 \
+	VTRN1 V6.S4, V17.S4, V17.S4 \
+	VSUB V16.S4, V18.S4, V20.S4 \
+	VADD V16.S4, V18.S4, V18.S4 \
+	VSUB V17.S4, V19.S4, V21.S4 \
+	VADD V17.S4, V19.S4, V19.S4
+
+// func fft8Asm(z *complex32, cos *int32)
+TEXT ·fft8Asm(SB), NOSPLIT, $0-16
 	MOVD z+0(FP), R0
 	MOVD cos+8(FP), R1
-	ADD  $32, R0, R3
+	MOVW 4(R1), R2
+	VLD1 (R0), [V18.S4, V19.S4, V20.S4, V21.S4]
+	FFT8()
+	VST1 [V18.S4, V19.S4, V20.S4, V21.S4], (R0)
+	RET
+
+// func fft16Asm(z *complex32, cos *int32)
+// The last stage is one pass of srCombineAsm whose first lane is not twiddled.
+TEXT ·fft16Asm(SB), NOSPLIT, $0-16
+	MOVD z+0(FP), R0
+	MOVD cos+8(FP), R1
 	ADD  $64, R0, R4
-	ADD  $96, R0, R5
+	MOVW 8(R1), R2
+	VLD1 (R0), [V18.S4, V19.S4, V20.S4, V21.S4]
+	VLD1 (R4), [V24.S4, V25.S4, V26.S4, V27.S4]
+	FFT8()
+	FFT4(V24, V25)
+	FFT4(V26, V27)
 	VLD1 (R1), [V0.S4]
 	ADD  $4, R1
 	VLD1 (R1), [V31.S4]
 	VREV64 V31.S4, V1.S4
 	VEXT $8, V1.B16, V1.B16, V1.B16
-	VLD2 (R4), [V2.S4, V3.S4]
-	VLD2 (R5), [V4.S4, V5.S4]
+	VUZP1 V25.S4, V24.S4, V2.S4
+	VUZP2 V25.S4, V24.S4, V3.S4
+	VUZP1 V27.S4, V26.S4, V4.S4
+	VUZP2 V27.S4, V26.S4, V5.S4
 	TWIDDLE()
 	VMOV V2.S[0], V6.S[0]
 	VMOV V3.S[0], V7.S[0]
 	VMOV V4.S[0], V16.S[0]
 	VMOV V5.S[0], V17.S[0]
 	BUTTER()
+	VST1 [V18.S4, V19.S4, V20.S4, V21.S4], (R0)
+	VST1 [V24.S4, V25.S4, V26.S4, V27.S4], (R4)
 	RET
 
 // func imdctPreAsm(z *complex32, src, m *int32, exp *complex32, half int)

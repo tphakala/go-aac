@@ -65,7 +65,7 @@ func TestIMDCTKernelsMatchScalar(t *testing.T) {
 }
 
 // TestIMDCTRunsKernels requires the kernels wherever the CPU has them (AVX2, NEON,
-// never under SIMD_DISABLE), and each of the four dispatches to reach its own. A
+// never under SIMD_DISABLE), and each of the five dispatches to reach its own. A
 // table cut short tells them apart: the scalar loop checks its index against the
 // length and panics, the kernel reads on, inside the full table. A scalar loop that
 // stops at the length, or a length check ahead of a dispatch, needs another way.
@@ -76,15 +76,16 @@ func TestIMDCTRunsKernels(t *testing.T) {
 	}
 	m := NewIMDCT(64, 1)
 	m.m, m.exp = m.m[:31:31], m.exp[:63:63]
-	tab16 := srTabs[1]
-	t.Cleanup(func() { srTabs[1] = tab16 })
-	srTabs[1] = tab16[:3:3]
+	tabs := srTabs
+	t.Cleanup(func() { srTabs = tabs })
+	srTabs[0], srTabs[1] = tabs[0][:1:1], tabs[1][:3:3]
 	tab32 := srTab(32)
 	for _, tc := range []struct {
 		name string
 		run  func()
 	}{
 		{"preRotate", func() { m.preRotate(m.z, make([]int32, 64)) }},
+		{"fft8", func() { fft8(make([]complex32, 8)) }},
 		{"fft16", func() { fft16(make([]complex32, 16)) }},
 		{"srCombine", func() { srCombine(make([]complex32, 32), tab32[:8:8], 4) }},
 		{"postRotate", func() { m.postRotate(make([]int32, 64), m.z) }},

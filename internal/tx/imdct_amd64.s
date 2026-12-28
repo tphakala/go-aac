@@ -28,28 +28,28 @@ GLOBL negEven<>(SB), RODATA|NOPTR, $8
 	VPBLENDD $0xAA, IM, D, D
 
 // TWIDDLE is transform: Y6 = the C's {t1, t2}, Y7 = {t5, t6}, from the third and fourth quarter in Y2, Y3.
-#define TWIDDLE() \
-	VMOVSHDUP (R10), Y4 \
-	VMOVSHDUP (R11), Y5 \
+// Z2, Z3 name them once more, as memory where they come from there. Y2 to Y5 and Y8 are clobbered.
+#define TWIDDLE(Z2, Z3) \
+	VMOVSHDUP Z2, Y4 \
+	VMOVSHDUP Z3, Y5 \
 	CMUL(Y2, Y4, Y0, Y1, VPADDQ, VPSUBQ, Y7, Y6) \
 	CMUL(Y3, Y5, Y0, Y1, VPSUBQ, VPADDQ, Y8, Y7)
 
-// BUTTER is butterflies on the four quarters at DI, R9, R10, R11.
-#define BUTTER() \
+// BUTTER is butterflies: the first and second quarter in Y10, Y11 and the output of TWIDDLE give the four
+// quarters at Z0 to Z3.
+#define BUTTER(Z0, Z1, Z2, Z3) \
 	VPADDD  Y6, Y7, Y8 \
 	VPSUBD  Y6, Y7, Y9 \
 	VPSHUFD $0xB1, Y9, Y9 \
 	VPSIGND Y14, Y9, Y9 \
-	VMOVDQU (DI), Y2 \
-	VMOVDQU (R9), Y3 \
-	VPADDD  Y8, Y2, Y4 \
-	VPSUBD  Y8, Y2, Y5 \
-	VMOVDQU Y4, (DI) \
-	VMOVDQU Y5, (R10) \
-	VPADDD  Y9, Y3, Y4 \
-	VPSUBD  Y9, Y3, Y5 \
-	VMOVDQU Y4, (R9) \
-	VMOVDQU Y5, (R11)
+	VPADDD  Y8, Y10, Y4 \
+	VPSUBD  Y8, Y10, Y5 \
+	VMOVDQU Y4, Z0 \
+	VMOVDQU Y5, Z2 \
+	VPADDD  Y9, Y11, Y4 \
+	VPSUBD  Y9, Y11, Y5 \
+	VMOVDQU Y4, Z1 \
+	VMOVDQU Y5, Z3
 
 // func srCombineAsm(z *complex32, cos *int32, n int)
 TEXT ·srCombineAsm(SB), NOSPLIT, $0-24
@@ -71,8 +71,10 @@ combine:
 	VPMOVZXDQ X1, Y1
 	VMOVDQU (R10), Y2
 	VMOVDQU (R11), Y3
-	TWIDDLE()
-	BUTTER()
+	VMOVDQU (DI), Y10
+	VMOVDQU (R9), Y11
+	TWIDDLE((R10), (R11))
+	BUTTER((DI), (R9), (R10), (R11))
 	ADDQ $16, SI
 	SUBQ $16, R8
 	ADDQ $32, DI
@@ -84,24 +86,106 @@ combine:
 	VZEROUPPER
 	RET
 
-// func fft16CombineAsm(z *complex32, cos *int32): the last stage of fft16, whose first lane is untwiddled.
-TEXT ·fft16CombineAsm(SB), NOSPLIT, $0-16
+// The masks of the leaves: signs for VPSIGND, and swapHigh for VPSHUFB, which swaps re and im in the upper half.
+DATA signPairs<>+0(SB)/8, $0x0000000100000001 // + + - -
+DATA signPairs<>+8(SB)/8, $0xffffffffffffffff
+DATA signPairs<>+16(SB)/8, $0x0000000100000001
+DATA signPairs<>+24(SB)/8, $0xffffffffffffffff
+GLOBL signPairs<>(SB), RODATA|NOPTR, $32
+DATA signFFT4<>+0(SB)/8, $0x0000000100000001 // + + + - - - - +
+DATA signFFT4<>+8(SB)/8, $0xffffffff00000001
+DATA signFFT4<>+16(SB)/8, $0xffffffffffffffff
+DATA signFFT4<>+24(SB)/8, $0x00000001ffffffff
+GLOBL signFFT4<>(SB), RODATA|NOPTR, $32
+DATA signHigh<>+0(SB)/8, $0x0000000100000001 // + + + + - - - -
+DATA signHigh<>+8(SB)/8, $0x0000000100000001
+DATA signHigh<>+16(SB)/8, $0xffffffffffffffff
+DATA signHigh<>+24(SB)/8, $0xffffffffffffffff
+GLOBL signHigh<>(SB), RODATA|NOPTR, $32
+DATA swapHigh<>+0(SB)/8, $0x0706050403020100
+DATA swapHigh<>+8(SB)/8, $0x0f0e0d0c0b0a0908
+DATA swapHigh<>+16(SB)/8, $0x0302010007060504
+DATA swapHigh<>+24(SB)/8, $0x0b0a09080f0e0d0c
+GLOBL swapHigh<>(SB), RODATA|NOPTR, $32
+DATA signHighIm<>+0(SB)/8, $0x0000000100000001 // + + + + + - + -
+DATA signHighIm<>+8(SB)/8, $0x0000000100000001
+DATA signHighIm<>+16(SB)/8, $0xffffffff00000001
+DATA signHighIm<>+24(SB)/8, $0xffffffff00000001
+GLOBL signHighIm<>(SB), RODATA|NOPTR, $32
+
+// PAIRS: the points s0 to s3 of Z become s0+s1, s0-s1, s2+s3, s2-s3.
+#define PAIRS(Z, T) \
+	VPSHUFD $0x44, Z, T \
+	VPSHUFD $0xEE, Z, Z \
+	VPSIGND signPairs<>+0(SB), Z, Z \
+	VPADDD  T, Z, Z
+
+// FFT4 is fft4 on the four points of Z.
+#define FFT4(Z, T) \
+	PAIRS(Z, T) \
+	VPERMQ  $0xEE, Z, T \
+	VPERMQ  $0x44, Z, Z \
+	VPSHUFD $0xB4, T, T \
+	VPSIGND signFFT4<>+0(SB), T, T \
+	VPADDD  T, Z, Z
+
+// FFT8 is fft8 on the points in Y10, Y11, with cos(pi/4) in every lane of Y0. Points 5 and 7 are twiddled in
+// one CMUL whose second factor is Y1 = (c, -c). Y1, Y4, Y5, Y7 and Y9 are clobbered.
+#define FFT8() \
+	FFT4(Y10, Y9) \
+	PAIRS(Y11, Y9) \
+	VPSIGND signHigh<>+0(SB), Y0, Y1 \
+	VMOVSHDUP Y11, Y5 \
+	VMOVDQA Y11, Y4 \
+	CMUL(Y4, Y5, Y0, Y1, VPADDQ, VPSUBQ, Y7, Y9) \
+	VPBLENDD $0xCC, Y9, Y11, Y11 \
+	VPERMQ  $0xEE, Y11, Y9 \
+	VPERMQ  $0x44, Y11, Y11 \
+	VPSIGND signHigh<>+0(SB), Y9, Y9 \
+	VPADDD  Y9, Y11, Y9 \
+	VPSHUFB swapHigh<>+0(SB), Y9, Y9 \
+	VPSIGND signHighIm<>+0(SB), Y9, Y9 \
+	VPSUBD  Y9, Y10, Y11 \
+	VPADDD  Y9, Y10, Y10
+
+// func fft8Asm(z *complex32, cos *int32)
+TEXT ·fft8Asm(SB), NOSPLIT, $0-16
 	MOVQ z+0(FP), DI
 	MOVQ cos+8(FP), SI
-	LEAQ 32(DI), R9
-	LEAQ 64(DI), R10
-	LEAQ 96(DI), R11
+	VPBROADCASTQ round<>+0(SB), Y15
+	VPBROADCASTD 4(SI), Y0
+	VMOVDQU (DI), Y10
+	VMOVDQU 32(DI), Y11
+	FFT8()
+	VMOVDQU Y10, (DI)
+	VMOVDQU Y11, 32(DI)
+	VZEROUPPER
+	RET
+
+// func fft16Asm(z *complex32, cos *int32)
+// The last stage is one pass of srCombineAsm whose first lane is untwiddled.
+TEXT ·fft16Asm(SB), NOSPLIT, $0-16
+	MOVQ z+0(FP), DI
+	MOVQ cos+8(FP), SI
 	VPBROADCASTQ round<>+0(SB), Y15
 	VPBROADCASTQ negEven<>+0(SB), Y14
+	VPBROADCASTD 8(SI), Y0
+	VMOVDQU (DI), Y10
+	VMOVDQU 32(DI), Y11
+	FFT8()
+	VMOVDQU 64(DI), Y2
+	VMOVDQU 96(DI), Y3
+	FFT4(Y2, Y9)
+	FFT4(Y3, Y9)
+	VMOVDQA Y2, Y12
+	VMOVDQA Y3, Y13
 	VPMOVZXDQ (SI), Y0
 	VPSHUFD $0x1B, 4(SI), X1
 	VPMOVZXDQ X1, Y1
-	VMOVDQU (R10), Y2
-	VMOVDQU (R11), Y3
-	TWIDDLE()
-	VPBLENDD $0x03, (R10), Y6, Y6
-	VPBLENDD $0x03, (R11), Y7, Y7
-	BUTTER()
+	TWIDDLE(Y2, Y3)
+	VPBLENDD $0x03, Y12, Y6, Y6
+	VPBLENDD $0x03, Y13, Y7, Y7
+	BUTTER((DI), 32(DI), 64(DI), 96(DI))
 	VZEROUPPER
 	RET
 

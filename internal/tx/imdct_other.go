@@ -13,7 +13,9 @@ const noKernel = "go-aac: inverse MDCT kernels not compiled in"
 
 func srCombineAsm(z *complex32, cos *int32, n int) { panic(noKernel) }
 
-func fft16CombineAsm(z *complex32, cos *int32) { panic(noKernel) }
+func fft8Asm(z *complex32, cos *int32) { panic(noKernel) }
+
+func fft16Asm(z *complex32, cos *int32) { panic(noKernel) }
 
 func imdctPreAsm(z *complex32, src, m *int32, exp *complex32, half int) { panic(noKernel) }
 

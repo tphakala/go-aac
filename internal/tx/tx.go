@@ -146,6 +146,10 @@ func fft4(z []complex32) {
 
 // fft8 mirrors ff_tx_fft8_ns (libavutil/tx_template.c:660-677 @ d09d5afc3a).
 func fft8(z []complex32) {
+	if imdctKernelOK {
+		fft8Asm(&z[0], &srTabs[0][0])
+		return
+	}
 	cos := srTabs[0][1] // ff_tx_tab_8[1]
 
 	fft4(z)
@@ -168,14 +172,14 @@ func fft8(z []complex32) {
 // fft16 mirrors ff_tx_fft16_ns (libavutil/tx_template.c:679-704 @ d09d5afc3a).
 func fft16(z []complex32) {
 	cos := srTabs[1] // ff_tx_tab_16
+	if imdctKernelOK {
+		fft16Asm(&z[0], &cos[0])
+		return
+	}
 
 	fft8(z[:8])
 	fft4(z[8:12])
 	fft4(z[12:16])
-	if imdctKernelOK {
-		fft16CombineAsm(&z[0], &cos[0])
-		return
-	}
 
 	t1 := z[8].re
 	t2 := z[8].im
