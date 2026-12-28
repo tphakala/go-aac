@@ -4,6 +4,7 @@ package psy
 
 import (
 	"github.com/tphakala/go-aac/internal/coder"
+	"github.com/tphakala/go-aac/internal/dsp"
 	"github.com/tphakala/go-aac/internal/fmath"
 	"github.com/tphakala/go-aac/internal/tables"
 )
@@ -26,6 +27,40 @@ func psyHpFilterScalar(firbuf []float32, hpfsmpl *[blockSizeLong]float32) {
 			sum2 += t2
 		}
 		hpfsmpl[i] = (sum1 + sum2) * 32768.0
+	}
+}
+
+// subblockPeaksScalar writes the largest magnitude of each sub-block of the filter
+// output, at least 1, to peaks. Mirrors the inner loop of the sub-shortblock
+// energies in aacpsy.c:psy_lame_window (aacpsy.c:960-963 @ d09d5afc3a). This is the
+// canonical scalar scan; hpfilter_equiv_test.go gates subblockPeaks against it.
+func subblockPeaksScalar(hpfsmpl *[blockSizeLong]float32, peaks *[numBlocksShort * psyLameNumSubblocks]float32) {
+	pf := 0
+	for i := range peaks {
+		pfe := pf + blockSizeLong/(numBlocksShort*psyLameNumSubblocks)
+		var p float32 = 1.0
+		for ; pf < pfe; pf++ {
+			p = max(p, fmath.Absf(hpfsmpl[pf]))
+		}
+		peaks[i] = p
+	}
+}
+
+// subblockPeaks is subblockPeaksScalar through dsp.MaxAbs, with the same result on
+// every build. firbuf is the input of the filter and must be finite.
+//
+// dsp.MaxAbs treats NaN differently on each backend, and the filter can turn finite
+// samples into NaN: from 2^127 on, the sum of a tap pair can overflow to Inf, and
+// two of these can cancel. Below 2^127 only the last sum of the filter and its
+// scaling can overflow, so the output has no NaN and the kernel is exact.
+func subblockPeaks(firbuf []float32, hpfsmpl *[blockSizeLong]float32, peaks *[numBlocksShort * psyLameNumSubblocks]float32) {
+	if !dsp.MaxAbsIsSIMD || dsp.MaxAbs(firbuf[:blockSizeLong+psyLameFirLen]) >= 0x1p127 {
+		subblockPeaksScalar(hpfsmpl, peaks)
+		return
+	}
+	const n = blockSizeLong / len(peaks)
+	for i := range peaks {
+		peaks[i] = max(1, dsp.MaxAbs(hpfsmpl[i*n:][:n]))
 	}
 }
 
@@ -94,14 +129,10 @@ func (ctx *Context) Window(la []float32, ch, prevType int) WindowInfo {
 			energyShort[0] += energySubshort[i]
 		}
 
-		pf := 0
-		for i := range numBlocksShort * psyLameNumSubblocks {
-			pfe := pf + blockSizeLong/(numBlocksShort*psyLameNumSubblocks)
-			var p float32 = 1.0
-			for ; pf < pfe; pf++ {
-				p = max(p, fmath.Absf(hpfsmpl[pf]))
-			}
-			pch.prevEnergySubshort[i] = p
+		// The loop above needs the peaks of the previous frame, so they are
+		// replaced only here.
+		subblockPeaks(firbuf, &hpfsmpl, &pch.prevEnergySubshort)
+		for i, p := range pch.prevEnergySubshort {
 			energySubshort[i+psyLameNumSubblocks] = p
 			energyShort[1+i/psyLameNumSubblocks] += p
 

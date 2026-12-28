@@ -17,10 +17,11 @@ import (
 const HpFilterIsSIMD = true
 
 // psyHpFilter is the default dispatch: psyHpFilterScalar (lame.go) rebuilt from
-// ten f32.PairSumScaleAdd passes, one per tap pair, over the whole block. Each
-// pass computes acc + float32(c*float32(a+b)) with three roundings and no FMA
-// on every path, the scalar's t = c*(x[i+j]+x[i+21-j]); sum += t, so the result
-// is bit-identical. Two things keep it so:
+// ten f32.PairSumScaleAdd passes, one per tap pair, over the whole block, and one
+// f32.Add and one f32.Scale pass for the last line, (sum1 + sum2) * 32768. Each
+// pass per tap pair computes acc + float32(c*float32(a+b)) with three roundings and
+// no FMA on every path, the scalar's t = c*(x[i+j]+x[i+21-j]); sum += t, so the
+// result is bit-identical. Two things keep it so:
 //
 //   - the taps accumulate in ascending j into two chains, sum1 (even taps,
 //     seeded with the centre tap firbuf[i+10]) and sum2 (odd taps), exactly as
@@ -49,7 +50,6 @@ func psyHpFilter(firbuf []float32, hpfsmpl *[blockSizeLong]float32) {
 		f32.PairSumScaleAdd(s2[:], s2[:], firbuf[j+1:j+1+n], firbuf[psyLameFirLen-j-1:psyLameFirLen-j-1+n], c[j+1])
 	}
 
-	for i := range h {
-		h[i] = (h[i] + s2[i]) * 32768.0
-	}
+	f32.Add(h, h, s2[:])
+	f32.Scale(h, h, 32768)
 }

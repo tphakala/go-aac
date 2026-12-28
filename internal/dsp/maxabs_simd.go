@@ -14,6 +14,7 @@ const MaxAbsIsSIMD = true
 
 // MaxAbs is the default dispatch: the largest magnitude in x through f32.MaxAbs
 // (NEON on arm64, AVX or SSE on amd64, pure Go elsewhere). Equal to maxAbsScalar
-// for finite input; NaN handling differs per backend, and the encoder rejects
-// non-finite PCM before this point.
+// for input without NaN. NaN handling differs per backend, so a caller must keep it
+// away: the encoder rejects non-finite PCM, and subblockPeaks in internal/psy does
+// not scan filter output that can hold one.
 func MaxAbs(x []float32) float32 { return f32.MaxAbs(x) }

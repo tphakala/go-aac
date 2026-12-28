@@ -86,7 +86,7 @@ a decision; a back-to-back batch produced a spurious 1.9x on one case here.
 By default the hottest kernels are SIMD implementations. Most are
 built on [github.com/tphakala/simd](https://github.com/tphakala/simd): the
 AbsPow34 magnitude transform (`|x|^(3/4)`), the QuantizeBands quantizer, the peak scan
-that detects near-clipping windows, the LAME high-pass filter of the
+that detects near-clipping windows and finds the peaks for the attack detection, the LAME high-pass filter of the
 psychoacoustic model, and the butterfly stage of the forward MDCT, and in the decoder
 the window overlap-add and the packing to 16-bit PCM. The `simd`
 library picks the widest path the CPU supports at runtime and falls back to pure
