@@ -154,7 +154,7 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
           check-latest: true
       - name: Run golangci-lint
-        uses: golangci/golangci-lint-action@v9
+        uses: golangci/golangci-lint-action@v10
         with:
           version: ${{ env.GOLANGCI_LINT_VERSION }}
           args: ${{ matrix.tags != '' && format('--build-tags {0}', matrix.tags) || '' }}
